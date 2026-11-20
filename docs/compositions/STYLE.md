@@ -18,6 +18,7 @@ Each stack is listed from the lead down.
 | Bells, a flare and a sinking voice | Ivory on a broken-chord flare; handover on a slow recitative; crimp on knocking inner chords; small, calm squares-snap bells; on black | good | nocturne-micro-b3-collapse (315.2) |
 | Smoke and a lone key | gliss on each rolled chord; one long Ivory key on the roll's top note; short Ivory stacks on the plain chords between; snap squares on the bass; on black | best of three (2026-11-10) | chopin-nocturne-48-1-next-b (151) |
 | Lone light, then keys | (concerto) the current alone, then Ivory alone on black, for a solo entrance | pretty good | rach-concerto-2-full |
+| The prayer broken | gold harp strings on the chorale chords, on black; interlock needles on the octave runs that break in (the first runs scaled down); from the fff arrival gold fireworks-snap on the blows, hammer bars on the falling octave melody, pluck on the arpeggios, amber fields that dip under the bars. The joint into the fast reprise: the fire fades, the needles keep the pulse, hammer lines alone on black, then blue fields and the current | "exactly what I've been chasing", "you have absolutely nailed it" (2026-11-20); the whole show: "very thoroughly impressed", "truly stunned by the visualisations you created at some points" (2026-11-21) | chopin-nocturne-48-1-sigh (190) |
 
 Open a scene with `/?show=<id>&t=<start>`.
 
