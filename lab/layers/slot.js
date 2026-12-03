@@ -14,7 +14,7 @@
 // windowed call runs with h.ctx set to the instance's window view (an object on the shared ctx whose g and canvas are
 // the window's); at S > 1 it sets the base transform on the context of the canvas the passed ctx draws on; and,
 // optional, h.windowG(inst) is the widget-facing context of the window (the HD proxy at S > 1; without it, the window's
-// own 2D context, right at S = 1).
+// own 2D context, right at S = 1). A layer with sight (a clip some dream sees) is also stamped on h.sight(), when the host has one.
 //
 // One implementation: the lab loads this file as a classic <script>; the studio and Node evaluate the same text with
 // new Function('WA', src) (src/widgets/layers.ts). It needs automation.js, lines.js, persist.js and region.js on WA
@@ -372,6 +372,14 @@
     g.globalCompositeOperation = r.blend === 'lighten' ? 'lighten' : 'source-over'; g.globalAlpha = clampW(w);
     g.drawImage(e.box, -bw / 2, -bh / 2, bw, bh);
     g.restore();
+    if (s.layer && s.layer.sight && typeof h.sight === 'function') {   // a seen clip: the same stamp on the sight canvas, on black
+      var sg = h.sight().getContext('2d');
+      sg.save();
+      sg.setTransform(1, 0, 0, 1, b.cx, b.cy); if (b.rot) sg.rotate(b.rot);
+      sg.globalCompositeOperation = r.blend === 'lighten' ? 'lighten' : 'source-over'; sg.globalAlpha = clampW(w);
+      sg.drawImage(e.box, -bw / 2, -bh / 2, bw, bh);
+      sg.restore();
+    }
     // The window's own top-of-step, now that its picture is stamped: a widget that hooks sounding() to put back what it
     // drew over (stella) does so on the window here, so nothing it left pending can fire later through the shared
     // ctx's sounding(), which it may have hooked while it drew on the stage and which would paste the window's picture

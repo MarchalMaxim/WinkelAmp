@@ -64,6 +64,8 @@ export class WidgetRuntime implements RuntimeLike {
   private readonly cur: { key: string; notes: Note[] };
   private readonly host: LayerHost;
   private scratch: HTMLCanvasElement | null = null;
+  /** The seen clips' drawing on black: made when first asked for, cleared at the start of each step. */
+  private sightCv: HTMLCanvasElement | null = null;
   /** Each windowed instance's widget-facing window context (the HD proxy at S > 1), by instance key. */
   private readonly winG = new Map<string, CanvasRenderingContext2D>();
   private ci = 0;
@@ -123,6 +125,7 @@ export class WidgetRuntime implements RuntimeLike {
         else this.safe(inst.key, fn, real, x);
       },
       scratch: () => (this.scratch ??= make(W * S, H * S)),
+      sight: () => this.sight(),
       windowOf: (inst) => {
         if (!inst.win) {   // opaque black when created
           const win = make(W * S, H * S), wg = win.getContext('2d')!;
@@ -221,6 +224,7 @@ export class WidgetRuntime implements RuntimeLike {
     g.globalCompositeOperation = 'source-over'; g.globalAlpha = 1; g.fillStyle = '#000';
     if (this.S > 1) { g.setTransform(1, 0, 0, 1, 0, 0); g.fillRect(0, 0, W * this.S, H * this.S); } else g.fillRect(0, 0, W, H);
     this.stepT = t; this.drawnPrev = new Set();
+    if (this.sightCv) this.blackSight();
     if (this.layers) {
       for (const inst of this.insts.values()) {
         this.layers.coldInstance(inst, t, this.loudAt, this.relAt);
@@ -229,6 +233,16 @@ export class WidgetRuntime implements RuntimeLike {
     }
     for (const id of this.order) this.safe(id, 'reset', g, ctx);
     this.resets++;
+  }
+  /** The sight canvas: what the clips named in a dream's sees drew this step, on black. */
+  sight(): HTMLCanvasElement {
+    if (!this.sightCv) { this.sightCv = Object.assign(document.createElement('canvas'), { width: W * this.S, height: H * this.S }); this.blackSight(); }
+    return this.sightCv;
+  }
+  private blackSight(): void {
+    const sg = this.sightCv!.getContext('2d')!;
+    sg.save(); sg.setTransform(1, 0, 0, 1, 0, 0); sg.globalCompositeOperation = 'source-over'; sg.globalAlpha = 1; sg.fillStyle = '#000';
+    sg.fillRect(0, 0, W * this.S, H * this.S); sg.restore();
   }
   /** One instance's reset() (a restart), its window cleared to black. */
   resetWidget(key: string): void {
@@ -243,6 +257,7 @@ export class WidgetRuntime implements RuntimeLike {
     const { ctx, g, chords, S } = this;
     const RW = W * S, RH = H * S;   // the real size: at S = 1 the lab's 1280×720
     ctx.t = t; ctx.dt = dt; this.lastT = t;
+    if (this.sightCv) this.blackSight();
     const fired: Chord[] = [];
     while (this.ci < chords.length && chords[this.ci].t <= t) fired.push(chords[this.ci++]);
     advanceFeatures(ctx, ctx.feat, fired, ctx.sounding(), dt);

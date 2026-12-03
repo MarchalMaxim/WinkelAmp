@@ -119,4 +119,18 @@ describe('Conductor.dreamNow', () => {
     c.reset(9);
     expect(c.dreamNow()!.reset).toBe(true);
   });
+  it('sees: kept on save, checked, repaired, and the frame says sight', () => {
+    const sq: Clip = { id: 'sq', start: 0, end: 20, track: 0, widget: 'squares' };
+    const s = show(sq, dream('a', 2, 12, 1, INK, { sees: ['sq', 'ghost'] }));
+    expect(JSON.parse(canonicalShow(s)).clips[1].sees).toEqual(['sq', 'ghost']);
+    expect(validateShow(s).warnings.some((w) => w.path === 'clips[1].sees' && w.message.includes('ghost'))).toBe(true);
+    expect(repairShow(s, {}).show.clips[1].sees).toEqual(['sq']);
+    expect(validateShow(show({ ...sq, sees: ['sq'] })).warnings.some((w) => w.path === 'clips[0].sees')).toBe(true);
+    expect(dreamAt(s, 5, flat)!.sees).toEqual(['sq', 'ghost']);
+    expect(dreamAt(show(sq, dream('a', 2, 12, 1, INK)), 5, flat)!.sees).toEqual([]);
+    const c = make(show(sq, dream('a', 2, 12, 1, INK, { sees: ['sq'] })), feat({}));
+    c.reset(5);
+    expect(c.dreamNow()!.sight).toBe(true);
+    expect(make(show(dream('a', 2, 12, 1, INK)), feat({})).dreamNow()).toBeNull();
+  });
 });

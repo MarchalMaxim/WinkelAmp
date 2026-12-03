@@ -9,7 +9,7 @@ import type { Stepper } from '../../widgets/driver';
 import { knobValue, newFeatures, resolveKnobs } from '../../widgets/features';
 import { studioLayers } from '../../widgets/layers-source';
 import type { RuntimeLike, Slot } from '../../widgets/runtime';
-import type { Features, InstanceSpec, Param, SlotLayer, WidgetMeta } from '../../widgets/types';
+import type { Features, InstanceSpec, Param, Region, SlotLayer, WidgetMeta } from '../../widgets/types';
 import { dreamAt, type DreamFrame } from './dream';
 import { heardPicks } from './note-values';
 import { clipsAt, entriesBetween, scheduleAt, type ScheduledWidget } from './schedule';
@@ -23,6 +23,8 @@ export interface ShowRuntime extends Omit<RuntimeLike, 'load' | 'step'> {
   step(t: number, dt: number, slots: readonly ShowSlot[]): void;
   /** What the dream's knobs follow: the song's features, or an instance's own. A runtime without them gives no drives. */
   readonly ctx?: { feat: Features };
+  /** The sight canvas (the seen clips' drawing on black, cleared each step), made when first asked for. */
+  sight?(): HTMLCanvasElement;
   instance?(key: string): { own: boolean; feat: Features } | undefined;
 }
 
@@ -38,16 +40,21 @@ export function showInstances(show: Show): InstanceSpec[] {
 
 /** The layer a slot carries, or undefined when the clip has no curve and no region (today's path). moved: its curve moves
     how present, so it neither fades nor thins. */
-function slotLayer(w: ScheduledWidget, moved = false): SlotLayer | undefined {
+function slotLayer(w: ScheduledWidget, moved = false, seen = false): SlotLayer | undefined {
   const pivots = moved ? undefined : w.pivots;
-  const region = w.widget === DREAM ? undefined : w.region;   // a dream's region is where the sidecar's picture goes, not a window to stamp
-  if (!pivots && !region) return undefined;
+  let region = w.widget === DREAM ? undefined : w.region;   // a dream's region is where the sidecar's picture goes, not a window to stamp
+  if (!pivots && !region && !seen) return undefined;
   const layer: SlotLayer = {};
   if (pivots) layer.pivots = pivots;
   if (pivots && w.thin) layer.thin = w.thin;
+  // A seen clip always draws in a window, so its picture can also be stamped on the sight canvas.
+  if (seen) { region = region ? { ...region, mode: 'window' } : FULL_WINDOW; layer.sight = true; }
   if (region) layer.region = region;
   return layer;
 }
+const FULL_WINDOW: Region = { mode: 'window', shape: 'rect', x: 0.5, y: 0.5, w: 1, h: 1, feather: 0 };
+/** The clips any dream clip of the show names in sees: decided from the show, not from the moment. */
+export const seenClips = (show: Show): Set<string> => new Set(show.clips.filter((c) => c.widget === DREAM).flatMap((c) => c.sees ?? []));
 
 /** A clip's knobs with its curve at g (lab/layers/present.js): what moves gets a new base, its drive kept. */
 function knobsOnGraph(params: readonly Omit<Param, 'icon'>[], knobs: Record<string, KnobSetting>, g: number): Record<string, KnobSetting> {
@@ -91,8 +98,10 @@ function previewSteps(t: number, w: Warmup): { t0: number; times: number[] } {
 
 /** What the widgets are given at x: who plays, how strongly, with which knobs, what they hear, where and how intensely. */
 type MetaOf = Parameters<typeof scheduleAt>[2];
-const scheduleKey = (show: Show, x: number, own: ReadonlySet<string>, meta?: MetaOf) => JSON.stringify(scheduleAt(show, x, meta).map((w) =>
-  [w.id, w.weight, w.knobs, w.listen, own.has(w.id), slotLayer(w), w.intensityMoves]));
+const scheduleKey = (show: Show, x: number, own: ReadonlySet<string>, meta?: MetaOf) => {
+  const seen = seenClips(show);
+  return JSON.stringify(scheduleAt(show, x, meta).map((w) => [w.id, w.weight, w.knobs, w.listen, own.has(w.id), slotLayer(w, false, seen.has(w.clip)), w.intensityMoves]));
+};
 const ownKeys = (show: Show): Set<string> => new Set(showInstances(show).filter((s) => s.own).map((s) => s.key));
 
 /** Would preview(t) (QUICK or SETTLED) draw the same picture for show b as for show a? It compares what the Conductor would
@@ -165,10 +174,10 @@ export class Conductor implements Stepper {
       this.rt.resetWidget(e.id);
     }
     this.setMomentAt(t);
-    const slots: ShowSlot[] = [];
+    const slots: ShowSlot[] = [], seen = seenClips(show);
     for (const w of playing) {
       this.applyKnobs(w.id, this.knobsAt(w, t));
-      const slot: ShowSlot = { id: w.id, receiving: w.receiving, weight: w.weight }, layer = slotLayer(w, this.moved(w));
+      const slot: ShowSlot = { id: w.id, receiving: w.receiving, weight: w.weight }, layer = slotLayer(w, this.moved(w), seen.has(w.clip));
       if (layer) slot.layer = layer;
       slots.push(slot);
     }
@@ -200,8 +209,11 @@ export class Conductor implements Stepper {
     const reset = this.dreamReset;
     this.dreamReset = false;
     return { t, worlds: d.worlds, mix, strength: Math.min(0.95, v('depth') * (0.5 + 0.5 * mix)), keep: v('glue'), rate: v('follow'),
-      drift: v('drift'), through: v('through'), reset, region: d.region };
+      drift: v('drift'), through: v('through'), reset, region: d.region, sight: d.sees.length > 0 };
   }
+
+  /** The picture of the seen clips on black at the last step (what a sight frame dreams from), or null without a runtime sight. */
+  sightCanvas(): HTMLCanvasElement | null { return this.rt.sight?.() ?? null; }
 
   /** A paused seek: reset(t − w.seconds), then steps of 1/w.hz s up to t, so the picture at t shows. QUICK (one second,
       60 steps) by default. */

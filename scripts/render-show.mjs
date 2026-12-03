@@ -35,7 +35,9 @@
 // the partial video) removed, then exit 130 (on Windows a kill would skip all of that).
 // A show with a dream clip also gets <out>.dream.jsonl (what Conductor.dreamNow() said at every frame) and, after the master,
 // <out>-dream.mp4: scripts/dream/dream.py --plan dreams over every frame of the master (needs the wa-dream venv and a GPU;
-// without them one warning and the master stays). Closing line `dream → <path>`. The dream video has no share copy.
+// without them one warning and the master stays). Closing line `dream → <path>`.
+// A dream clip with `sees` dreams from the seen clips' drawing alone: then <out>.sight.mp4 (that picture on black, one frame per
+// master frame, black where no dream looks through it) is rendered alongside and dream.py glows it over the master (--sight). The dream video has no share copy.
 // Videos carry the user's recordings: renders/ stays out of git. Needs ffmpeg on the PATH and Chrome.
 import { spawn, spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
@@ -110,7 +112,7 @@ const run = (cmd, args, { stdin = false } = {}) => {
 // once, as the page's workers compress and send side by side; each is answered once its bytes are in the pipe, so a worker
 // is not free again until its frame has gone, which is what holds the page back when the encoder falls behind.
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-const sink = {
+const newSink = () => ({
   ff: null, next: 0, error: null, waiting: new Map(), writing: false,
   /** Whatever is due goes out; anything else waits for its turn. */
   pump() {
@@ -127,11 +129,12 @@ const sink = {
     for (const frame of this.waiting.values()) frame.answer(500, this.error);
     this.waiting.clear();
   },
-};
+});
+const sink = newSink(), sightSink = newSink();   // the master's frames, and the sight video's (a show whose dream sees clips)
 const frameSink = {
   name: 'render-show-frames',
   configureServer(server) {
-    server.middlewares.use('/__frame', (req, res) => {
+    const route = (sink) => (req, res) => {
       const answer = (status, msg = '') => { res.statusCode = status; res.end(msg); };
       if (req.method !== 'POST') return answer(405);
       const k = Number(new URL(req.url, 'http://x').searchParams.get('k'));
@@ -149,7 +152,9 @@ const frameSink = {
         sink.waiting.set(k, { body, answer });
         sink.pump();
       });
-    });
+    };
+    server.middlewares.use('/__frame', route(sink));
+    server.middlewares.use('/__sight', route(sightSink));
   },
 };
 
@@ -208,8 +213,9 @@ try {
   const asked = path.resolve(opts.out ?? path.join(ROOT, 'renders', show.id));
   const out = path.extname(asked) ? asked : asked + ext;   // --out renders/x gets the master's own extension
   const stem = out.replace(/\.[^./\\]+$/, '');
-  const planOut = `${stem}.dream.jsonl`, dreamOut = `${stem}-dream.mp4`;
+  const planOut = `${stem}.dream.jsonl`, dreamOut = `${stem}-dream.mp4`, sightOut = `${stem}.sight.mp4`;
   const DREAMING = !opts['no-dream'] && show.clips.some((c) => c.widget === 'dream' && c.world?.trim());
+  const SIGHT = DREAMING && show.clips.some((c) => c.widget === 'dream' && c.sees?.length);   // some dream dreams from seen clips only
   const shareOut = `${stem}-share.mp4`, sheetOut = `${stem}-sheet.png`;
   mkdirSync(path.dirname(out), { recursive: true });
   tmp = mkdtempSync(path.join(tmpdir(), 'wa-render-show-'));
@@ -318,6 +324,15 @@ try {
   sink.waiting.clear();
   ff.p.stdin.on('error', (e) => sink.fail(`ffmpeg's input: ${e.message}`));
   ff.done.catch((e) => sink.fail(e.message));
+  // The sight video: one frame per master frame, black where no dream looks through its sight; near-lossless, as dream.py decodes it like the master.
+  const sightFf = SIGHT ? run('ffmpeg', ['-y', '-hide_banner', '-loglevel', 'error',
+    ...masterArgs({ w: W, h: H, fps: FPS, crf: 8, preset: 'fast', master: 'x264', out: sightOut, frames: n, input: 'png' })], { stdin: true }) : null;
+  if (sightFf) {
+    Object.assign(sightSink, { ff: sightFf, next: 0, error: null, writing: false });
+    sightSink.waiting.clear();
+    sightFf.p.stdin.on('error', (e) => sightSink.fail(`ffmpeg's sight input: ${e.message}`));
+    sightFf.done.catch((e) => sightSink.fail(e.message));
+  }
 
   const t0 = Date.now();
   let lastReport = t0, tCal = t0;
@@ -326,7 +341,7 @@ try {
     // (a PNG of a busy 2× frame takes longer than drawing it, and one upload from Chrome only manages about 30 MB/s). The sink
     // puts them in order. The copy has to be this one: createImageBitmap changed a few pixels of a few frames, differently
     // each run, and reading the canvas itself would change how Chrome draws on it.
-    const got = await page.evaluate(async ({ start, FPS, k0, k1, SENDERS, dreaming }) => {
+    const got = await page.evaluate(async ({ start, FPS, k0, k1, SENDERS, dreaming, sighting }) => {
       const dreams = [];
       const c = document.getElementById('c');
       const pool = (window.__senders ??= (() => {
@@ -351,21 +366,37 @@ try {
         }
         p.until = async (ok) => { while (!ok() && !p.error) await new Promise((r) => { p.wake = r; }); if (p.error) throw new Error(p.error); };
         p.shot = Object.assign(document.createElement('canvas'), { width: c.width, height: c.height }).getContext('2d', { willReadFrequently: true });
+        p.sightShot = Object.assign(document.createElement('canvas'), { width: c.width, height: c.height }).getContext('2d', { willReadFrequently: true });
         return p;
       })());
       const shot = pool.shot;
       shot.globalCompositeOperation = 'copy';
+      pool.sightShot.globalCompositeOperation = 'copy';
+      const blacks = [];
       for (let k = k0; k < k1; k++) {
         if (k > 0) window.renderTo(start + k / FPS);
         if (dreaming) dreams.push(window.renderDream?.() ?? null);
         shot.drawImage(c, 0, 0);
         const pixels = shot.getImageData(0, 0, c.width, c.height).data.buffer;
+        // The sight frame: the sight canvas where the frame's dream looks through it, else one black PNG made once.
+        const sightFrame = sighting && dreams[dreams.length - 1]?.sight ? window.renderSight?.() : null;
+        let sightPixels = null;
+        if (sightFrame) { pool.sightShot.drawImage(sightFrame, 0, 0); sightPixels = pool.sightShot.getImageData(0, 0, c.width, c.height).data.buffer; }
+        else if (sighting) {
+          pool.black ??= await (async () => { const o = new OffscreenCanvas(c.width, c.height), g = o.getContext('2d'); g.fillStyle = '#000'; g.fillRect(0, 0, c.width, c.height); return (await o.convertToBlob({ type: 'image/png' })).arrayBuffer(); })();
+          blacks.push(fetch(new URL(`/__sight?k=${k}`, location.href).href, { method: 'POST', body: pool.black }).then((r) => { if (!r.ok) throw new Error(`sight frame ${k}: ${r.status}`); }));
+        }
         await pool.until(() => pool.free.length > 0);
         pool.free.pop().postMessage({ k, w: c.width, h: c.height, pixels, url: new URL(`/__frame?k=${k}`, location.href).href }, [pixels]);
+        if (sightPixels) {
+          await pool.until(() => pool.free.length > 0);
+          pool.free.pop().postMessage({ k, w: c.width, h: c.height, pixels: sightPixels, url: new URL(`/__sight?k=${k}`, location.href).href }, [sightPixels]);
+        }
       }
       await pool.until(() => pool.free.length === SENDERS);
+      await Promise.all(blacks);
       return dreams;
-    }, { start, FPS, k0: k, k1: Math.min(n, k + BATCH), SENDERS, dreaming: DREAMING });
+    }, { start, FPS, k0: k, k1: Math.min(n, k + BATCH), SENDERS, dreaming: DREAMING, sighting: SIGHT });
     if (DREAMING) plan.push(...got);
     const now = Date.now(), done = Math.min(n, k + BATCH), per = (now - t0) / 1000 / done;
     if (profile && done === CAL) tCal = now;
@@ -387,6 +418,11 @@ try {
   ff.p.stdin.end();
   await ff.done;
   if (sink.next !== n) throw new Error(`ffmpeg got ${sink.next} of ${n} frames`);
+  if (sightFf) {
+    sightFf.p.stdin.end();
+    await sightFf.done;
+    if (sightSink.next !== n) throw new Error(`ffmpeg got ${sightSink.next} of ${n} sight frames`);
+  }
   const frameSecs = (Date.now() - t0) / 1000;
   const widgetErrors = await page.evaluate(() => ({ ...window.renderErrors }));
   await browser.close(); browser = null;
@@ -414,7 +450,7 @@ try {
     else {
       console.log(`dream pass: ${DREAM_MODEL} at ${DREAM_SIZE} over ${n} frames`);
       const d = spawn(py, ['-u', path.join(ROOT, 'scripts', 'dream', 'dream.py'), '--plan', planOut, '--master', out, '--out', dreamOut,
-        '--model', DREAM_MODEL, '--size', DREAM_SIZE], { stdio: ['ignore', 'pipe', 'pipe'] });
+        '--model', DREAM_MODEL, '--size', DREAM_SIZE, ...(SIGHT ? ['--sight', sightOut] : [])], { stdio: ['ignore', 'pipe', 'pipe'] });
       procs.add(d); d.on('close', () => procs.delete(d));
       d.stdout.on('data', (b) => process.stdout.write(b));
       d.stderr.on('data', (b) => process.stderr.write(b));

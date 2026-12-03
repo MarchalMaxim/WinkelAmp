@@ -48,6 +48,8 @@ declare global {
     renderTo?: (t: number) => number;
     /** a show page: what the dream is told at the frame just drawn (a DreamFrame), or null */
     renderDream?: () => unknown;
+    /** a show page: the sight canvas of the frame just drawn (the seen clips on black), or null */
+    renderSight?: () => HTMLCanvasElement | null;
     renderErrors?: Record<string, string>;
     renderReady?: boolean;
     renderFrameHash?: () => string;

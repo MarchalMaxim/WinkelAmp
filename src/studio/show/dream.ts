@@ -30,6 +30,8 @@ export interface DreamAt {
   region: Rect | null;
   /** the playing clips and their share of the weight (summing to 1): the dream's knobs are blended by it */
   clips: { clip: Clip; share: number }[];
+  /** the union of the playing clips' sees: the clips the dream dreams from instead of the stage; empty: the whole stage */
+  sees: string[];
 }
 
 /** What the page sends the sidecar with each stage JPEG (scripts/dream/server.py). */
@@ -46,6 +48,8 @@ export interface DreamFrame {
   /** a new unbroken run of dream clips, or a seek */
   reset: boolean;
   region: Rect | null;
+  /** the dream's input is the sight picture (only the seen clips' drawing, on black) and its output a glow laid over the stage */
+  sight: boolean;
 }
 
 /** The dream at t, or null with no dream clip playing. curve: WaLayers.automationAt, the intensity lane. A clip with no world
@@ -71,7 +75,8 @@ export function dreamAt(show: Show, t: number, curve: (p: readonly Pivot[] | und
     grew = false;
     for (const c of dreams) if (c.start < start && c.end >= start) { start = c.start; grew = true; }
   }
-  return { worlds, mix: Math.max(0, Math.min(1, sum)), start, region: regionOf(weighed, sum), clips };
+  return { worlds, mix: Math.max(0, Math.min(1, sum)), start, region: regionOf(weighed, sum), clips,
+    sees: [...new Set(playing.flatMap((c) => c.sees ?? []))] };
 }
 
 /** The playing clips' regions blended by weight (no region: the whole stage), so a cross-fade slides the dream from one

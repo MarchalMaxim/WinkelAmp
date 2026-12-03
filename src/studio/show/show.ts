@@ -35,7 +35,9 @@ const CLIP_ENUM_KEYS = clipEnums.map(([k]) => k);
 /** listen absent or 'all': all notes. intensity: pivots in song seconds inside the clip, sorted by t. */
 export interface Layer extends ClipEnums { widget: string; listen?: Listen; knobs?: Record<string, KnobSetting>; region?: Region; intensity?: Pivot[];
   /** A dream clip's world: the words the dream is told (the dream widget only). */
-  world?: string }
+  world?: string;
+  /** A dream clip's sight: ids of the non-dream clips it dreams from, laid over the stage as a glow. Absent: the whole stage. */
+  sees?: string[] }
 /** The widget whose clips are dreams: the sidecar's one-step diffusion model dreams over the stage. */
 export const DREAM = 'dream';
 export const MAX_WORLD = 400;
@@ -62,7 +64,7 @@ const COMPOSERS = ['auto', 'claude', 'user'];
 const KEYS = {
   show: ['version', 'id', 'song', 'title', 'composer', 'clips', 'picks'],
   composer: ['by', 'at'],
-  clip: ['id', 'start', 'end', 'track', 'fade', 'widget', 'listen', 'knobs', 'region', 'intensity', 'world', ...CLIP_ENUM_KEYS],
+  clip: ['id', 'start', 'end', 'track', 'fade', 'widget', 'listen', 'knobs', 'region', 'intensity', 'world', 'sees', ...CLIP_ENUM_KEYS],
   knob: ['base', 'drive', 'depth'],
   region: ['mode', 'shape', 'x', 'y', 'w', 'h', 'rot', 'feather', 'blend', 'fit'],
   pivot: ['t', 'v', 'shape', 'bend'],
@@ -187,10 +189,26 @@ export function validateShow(x: unknown, c: ShowContext = {}): { errors: Issue[]
     }
     validateLayer(o, at, timesOk ? { start, end } : null, c, sets, err, warn, typos);
   });
+  validateSees(clips, ids, warn);
   const most = mostAtOnce(placed.filter((p) => (clips[p.i] as { widget?: unknown }).widget !== DREAM));   // a dream draws no layer of its own
   if (most > MAX_LAYERS) warn('clips', `${most} clips play at once: more than ${MAX_LAYERS} gets muddy and slow`);
   if (x.picks !== undefined) validatePicks(x.picks, clips, err, warn, typos);
   return { errors, warnings };
+}
+
+/** A dream's sees: an array of ids of non-dream clips of the show. */
+function validateSees(clips: unknown[], ids: ReadonlySet<string>, warn: Report): void {
+  clips.forEach((o, i) => {
+    if (!isObj(o) || o.sees === undefined) return;
+    const at = `clips[${i}].sees`;
+    if (o.widget !== DREAM) { warn(at, `only a '${DREAM}' clip sees`); return; }
+    if (!Array.isArray(o.sees) || o.sees.some((v) => typeof v !== 'string')) { warn(at, 'not a list of clip ids'); return; }
+    for (const id of o.sees as string[]) {
+      const other = clips.find((q) => isObj(q) && q.id === id);
+      if (!ids.has(id)) warn(at, `'${id}' is no clip of this show`);
+      else if (isObj(other) && other.widget === DREAM) warn(at, `'${id}' is a dream: a dream sees no dream`);
+    }
+  });
 }
 
 /** The most spans that are open at one time. */
@@ -491,6 +509,12 @@ export function repairShow(show: Show, c: ShowContext): { show: Show; fixed: Iss
     fix(`clips[${i}].id`, `${JSON.stringify(x.id)} is not an id of its own: now '${id}'`);
     x.id = id; ids.add(id);
   });
+  for (const [i, x] of kept.entries()) {   // sees, once every id is final
+    if (x.sees === undefined) continue;
+    const ok = x.widget === DREAM && Array.isArray(x.sees) ? [...new Set(x.sees.filter((id) => typeof id === 'string' && kept.some((k) => k.id === id && k.widget !== DREAM)))] : [];
+    if (ok.length !== (Array.isArray(x.sees) ? x.sees.length : -1)) fix(`clips[${i}].sees`, ok.length ? 'unknown ids dropped' : 'saw no clip of this show: removed');
+    if (ok.length) x.sees = ok; else delete x.sees;
+  }
   const placed: Clip[] = [];
   for (const x of [...kept].sort((a, b) => a.start - b.start || (a.track ?? 0) - (b.track ?? 0))) {
     let want = x.track;

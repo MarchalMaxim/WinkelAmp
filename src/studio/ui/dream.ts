@@ -3,6 +3,7 @@
  * what the Conductor says the dream is (its worlds, how far, where); the sidecar's one-step diffusion model answers with a
  * picture, and the page lays it over the stage inside the clip's region, mix deep. Key D switches it off and on (A/B).
  * Feedback while composing only: it is never part of a show, and nothing here throws into the studio.
+ * A dream clip with `sees` sends the sight picture (the seen clips on black) instead of the stage and glows over it (lighten).
  * Wire: page → sidecar, a binary message `u32 N | N bytes of JSON (a DreamFrame) | JPEG of the stage`, or the text
  * {"worlds":[…]} to embed worlds ahead; sidecar → page, one JPEG of the dream of the whole stage, or nothing (skip).
  */
@@ -81,7 +82,7 @@ export function mountDream(port: number, d: DreamDeps): void {
 
   const send = (f: DreamFrame) => {
     const sock = ws;
-    sctx.drawImage(canvas, 0, 0, SEND_W, SEND_H);
+    sctx.drawImage((f.sight && conductor.sightCanvas()) || canvas, 0, 0, SEND_W, SEND_H);   // a sight frame dreams from the seen clips alone
     inFlight = true; sentAt = performance.now();
     small.toBlob((blob) => {
       if (!blob || sock !== ws || !connected()) { if (sock === ws) inFlight = false; return; }
@@ -109,7 +110,7 @@ export function mountDream(port: number, d: DreamDeps): void {
     lctx.globalAlpha = prev ? Math.min(1, (performance.now() - curAt) / blendMs) : 1;
     lctx.drawImage(cur, 0, 0, w, h);
     lctx.globalAlpha = f.through; lctx.globalCompositeOperation = 'lighten';
-    if (f.through > 0) lctx.drawImage(canvas, 0, 0, w, h);
+    if (f.through > 0 && !f.sight) lctx.drawImage(canvas, 0, 0, w, h);
     lctx.globalAlpha = 1; lctx.globalCompositeOperation = 'source-over';
     if (f.region) {
       const key = `${w}x${h}${f.region.join(',')}`;
@@ -127,6 +128,8 @@ export function mountDream(port: number, d: DreamDeps): void {
       lctx.globalCompositeOperation = 'destination-in'; lctx.drawImage(mask, 0, 0);
       lctx.globalCompositeOperation = 'source-over';
     }
+    // A sight dream is a glow, stage + mix × (max(stage, dream) − stage): CSS 'lighten' at the layer's alpha is exactly that.
+    view.style.mixBlendMode = f.sight ? 'lighten' : 'normal';
     vctx.clearRect(0, 0, w, h);
     vctx.globalAlpha = f.mix; vctx.drawImage(layer, 0, 0); vctx.globalAlpha = 1;
   };

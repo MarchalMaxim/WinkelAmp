@@ -22,6 +22,8 @@ export interface LayerHost {
   scratch(): HTMLCanvasElement;                         // canvas-sized, reused
   windowOf(inst: InstanceState): HTMLCanvasElement;     // canvas-sized, opaque black when created
   make(w: number, h: number): HTMLCanvasElement;
+  /** The sight canvas a seen clip's window picture is stamped on too (slot.js); absent in the lab. */
+  sight?(): HTMLCanvasElement;
   /** loud at song time t (src/widgets/curves.ts makeLoudAt); absent: loud is 0. */
   loudAt?(t: number): number;
   /** rel at song time t (src/widgets/curves.ts makeRelAt); absent: rel is 0. */

@@ -304,8 +304,11 @@ def plan_main(a):
     torch.backends.cudnn.benchmark = False   # the same plan must give the same pixels
     torch.backends.cudnn.deterministic = True
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
-    dec = subprocess.Popen(['ffmpeg', '-v', 'error', '-i', a.master, '-vf', 'scale=in_color_matrix=bt709:in_range=tv,format=rgb24',
-                            '-f', 'rawvideo', '-'], stdout=subprocess.PIPE)
+    def decoder(path):
+        return subprocess.Popen(['ffmpeg', '-v', 'error', '-i', path, '-vf', 'scale=in_color_matrix=bt709:in_range=tv,format=rgb24',
+                                 '-f', 'rawvideo', '-'], stdout=subprocess.PIPE)
+    dec = decoder(a.master)
+    sight_dec = decoder(a.sight) if a.sight else None   # the seen clips' drawing on black, a frame per master frame
     enc = subprocess.Popen(['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{mw}x{mh}',
                             '-r', f'{fps}', '-i', '-', '-i', a.master, '-map', '0:v', '-map', '1:a?',
                             '-vf', 'scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,'
@@ -313,31 +316,45 @@ def plan_main(a):
                             '-c:v', 'libx264', '-crf', '16', '-preset', 'medium', '-colorspace', 'bt709', '-color_primaries', 'bt709',
                             '-color_trc', 'bt709', '-color_range', 'tv', '-c:a', 'copy', '-shortest', '-movflags', '+faststart', a.out],
                            stdin=subprocess.PIPE)
-    size, n, prev_null, t0, dreamt = mw * mh * 3, len(plan), True, time.perf_counter(), 0
+    size, n, prev_null, prev_sight, t0, dreamt = mw * mh * 3, len(plan), True, False, time.perf_counter(), 0
     for i, f in enumerate(plan):
         b = dec.stdout.read(size)
         if len(b) < size:
             print(f'warning  the master has {i} frames, the plan {n}', flush=True)
             break
         frame = np.frombuffer(b, np.uint8).reshape(mh, mw, 3)
+        sight = None
+        if sight_dec:
+            sb = sight_dec.stdout.read(size)
+            if len(sb) < size:
+                raise SystemExit(f'the sight video has {i} frames, the master more')
+            sight = np.frombuffer(sb, np.uint8).reshape(mh, mw, 3)
         if f is None:
             out = frame
         else:
-            if f.get('reset') or prev_null:
+            glow = bool(f.get('sight'))
+            if glow and sight is None:
+                raise SystemExit('the plan has sight frames: pass --sight <video>')
+            if f.get('reset') or prev_null or glow != prev_sight:   # a new input picture: the dream starts again
                 d.reset()
-            img = d.step(frame, worlds_of(f), 1 / fps, **feel_of(f))
+            img = d.step(sight if glow else frame, worlds_of(f), 1 / fps, **feel_of(f))
             layer = (F.interpolate(img.float(), size=(mh, mw), mode='bicubic', align_corners=False).clamp(-1, 1) + 1) / 2
             stage = torch.from_numpy(frame).to(DEV).permute(2, 0, 1)[None].float() / 255
             t = min(1.0, max(0.0, float(f.get('through') or 0)))
-            if t > 0:
+            if t > 0 and not glow:
                 layer = (1 - t) * layer + t * torch.maximum(layer, stage)
             k = min(1.0, max(0.0, float(f.get('mix') or 0)))
             m = stage_mask(mw, mh, f.get('region'))
             k = k if m is None else k * m[None, None]
+            if glow:   # the dream of the sight lights the stage: never darkens it, nothing else on the stage changes
+                layer = torch.maximum(stage, layer)
             res = stage * (1 - k) + layer * k
+            prev_sight = glow
             out = (res.clamp(0, 1) * 255 + 0.5).byte()[0].permute(1, 2, 0).contiguous().cpu().numpy()
             dreamt += 1
         prev_null = f is None
+        if f is None:
+            prev_sight = False
         enc.stdin.write(out.tobytes())
         if (i + 1) % 300 == 0 or i + 1 == n:
             rate = (i + 1) / (time.perf_counter() - t0)
@@ -347,6 +364,9 @@ def plan_main(a):
     if enc.wait() != 0:
         raise SystemExit('ffmpeg could not write the dream video')
     dec.wait()
+    if sight_dec:
+        sight_dec.stdout.close()
+        sight_dec.wait()
     print(f'dream done: {a.out}  {n} frames, {dreamt} dreamt, {n / (time.perf_counter() - t0):.1f} fps', flush=True)
 
 
@@ -355,6 +375,7 @@ def main():
     ap.add_argument('src', nargs='?')
     ap.add_argument('--plan', help='a jsonl of one DreamFrame (or null) per frame of --master: dream the whole master')
     ap.add_argument('--master', help='with --plan: the rendered video to dream over')
+    ap.add_argument('--sight', help='with --plan: the sight video (render-show writes it), a frame per master frame: the input of the plan frames with sight: true')
     ap.add_argument('--from', dest='t0', type=float, default=0)
     ap.add_argument('--to', dest='t1', type=float, default=10)
     ap.add_argument('--out', required=True)
