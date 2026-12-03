@@ -65,5 +65,6 @@
   "mica": {"feel":["brittle","cool","grainy"],"instruments":["piano"],"role":"accent"},
   "fist": {"feel":["stabbing","cool","still"],"instruments":["piano"],"role":"accent"},
   "cut": {"feel":["grainy","warm","still"],"instruments":["piano"],"role":"accent"},
-  "leidenfrost": {"feel":["liquid","skittish","gusty"],"instruments":["piano"],"role":"texture"}
+  "leidenfrost": {"feel":["liquid","skittish","gusty"],"instruments":["piano"],"role":"texture"},
+  "dream": {"feel":["glowing","liquid","flowing"],"instruments":["tutti","piano"],"role":"top"}
 }

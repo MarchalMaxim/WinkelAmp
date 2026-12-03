@@ -5,7 +5,7 @@
 import type { Mark } from '../show/marks';
 import type { SongPack } from '../pack/pack';
 import { edgeSeconds } from '../show/schedule';
-import { instanceKey, type Clip, type Show } from '../show/show';
+import { DREAM, instanceKey, type Clip, type Show } from '../show/show';
 import { energyCurve } from '../../widgets/curves';
 import { studioLayers } from '../../widgets/layers-source';
 import type { Chord } from '../../widgets/types';
@@ -373,7 +373,7 @@ export class Timeline {
   }
 
   private placeClip(el: HTMLElement, c: Clip, on: boolean, span: number, width: number): void {
-    const { a } = this.view, px = ((c.end - c.start) / span) * width, name = this.d.names(c.widget);
+    const { a } = this.view, px = ((c.end - c.start) / span) * width, name = c.widget === DREAM && c.world ? c.world.split(/\s+/).slice(0, 3).join(' ') : this.d.names(c.widget);
     const words = c.listen && c.listen !== 'all' ? `${name} · ${partWords(c.listen)}` : name, f = edgeSeconds(c) / (c.end - c.start) * 100;
     el.classList.toggle('on', on);
     el.setAttribute('aria-selected', String(on));

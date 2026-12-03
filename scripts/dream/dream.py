@@ -1,16 +1,16 @@
 """Dream: a one-step diffusion model dreams over a show, frame by frame, at a pace live playback can keep.
 
   python scripts/dream/dream.py <show.mp4> --from 190 --to 205 --out renders/dream.mp4
-      [--model sd-turbo|sdxl-turbo] [--size 768x448] [--worlds "a|b|c"] [--world-secs 5] [--fade 2.5]
-      [--fps 30] [--look dream|under] [--sbs] [--seed 7] [feel knobs, see --help]
+      [--model sd-turbo|sdxl-turbo] [--size 640x384] [--world "ink smoke in dark water"] [--fps 30]
+      [--look dream|under] [--sbs] [--seed 7] [feel knobs, see --help]
 
 The dream is a latent that persists between frames: it never restarts, so it does not flicker. Each frame:
-  z     = the dream, pulled toward the show's frame where something was newly drawn (an attack) or where it is lit
-  D     = the model's one-step denoise of z, at a strength an attack raises and its aftermath lets fall
+  z     = the show's frame, glued to the last dream except where something was newly drawn (an attack)
+  D     = the model's one-step denoise of z toward the world, at a given strength
   dream = dream + rate * (D - dream), the rate high where the frame changed and low elsewhere: a quiet settling
-The noise is one fixed field slowly rotated toward a second, so the dream drifts even in a held chord, and the prompt
-walks through 'worlds' that cross-fade, so one dream turns into the next without a cut. Dream.step is the whole frame;
-server.py runs the same step for the studio.
+The noise is one fixed field slowly rotated toward a second, so the dream drifts even in a held chord. The world is a
+blend of prompts weighted by the show's dream clips, so one world turns into the next without a cut. Dream.step is the
+whole frame; server.py runs the same step for the studio.
 """
 import argparse, math, os, subprocess, sys, time
 
@@ -33,23 +33,20 @@ DEFAULT_WORLDS = [
     'silk ribbons turning into aurora over black water, surreal dream, soft light',
 ]
 
-# The feel, per frame at 30 fps. Names match the CLI flags.
+# The feel. Rates are per frame at 30 fps; step() scales them by the real time between frames. Names match the CLI flags.
 FEEL = {
-    'strength': (0.62, 'denoise strength in a quiet moment: how far the model may wander from the show'),
-    'strength_hit': (0.2, 'added on an attack, falling with it'),
+    'strength': (0.62, 'denoise strength: how far the model may wander from the show'),
     'keep': (0.4, 'how much of the last dream goes back in (glue); more drifts into the model\'s own look'),
     'rate': (0.45, 'how fast the dream follows the model in a quiet patch'),
     'rate_new': (0.5, 'added where something was newly drawn'),
-    'drift': (0.10, 'noise rotation in radians a second, quiet'),
-    'drift_loud': (0.5, 'added radians a second when loud'),
+    'drift': (0.10, 'noise rotation in radians a second'),
     'flow': (1.0, "how far the dream is carried along the show's own motion (optical flow); 0 leaves it in place"),
 }
 FLOW_W, FLOW_H = 320, 180
 
 
 class Dream:
-    def __init__(self, model='sd-turbo', size=(640, 384), seed=7, worlds=None, world_secs=5.0, fade=2.5, fps=30,
-                 margin=64, graph=True, **feel):
+    def __init__(self, model='sd-turbo', size=(640, 384), seed=7, margin=64, graph=True, **feel):
         from diffusers import AutoPipelineForText2Image, AutoencoderTiny
         import cv2
         torch.backends.cudnn.benchmark = True
@@ -74,21 +71,16 @@ class Dream:
         self.cache = {}
         self.feel = {k: v[0] for k, v in FEEL.items()}
         self.feel.update({k: v for k, v in feel.items() if v is not None})
-        self.fps, self.world_secs, self.fade = fps, world_secs, fade
-        self.set_worlds(worlds or DEFAULT_WORLDS)
         self.reset()
 
     def reset(self):
         self.dream, self.prev_lum, self.prev_gray, self.phase = None, None, None, 0.0
 
-    def set_worlds(self, worlds):
-        self.worlds = list(worlds)
-        for w in self.worlds:
-            self.embed(w)
-
     @torch.no_grad()
     def embed(self, prompt):
         if prompt not in self.cache:
+            if len(self.cache) >= 64:   # a world typed key by key leaves a trail of half-words
+                self.cache.pop(next(iter(self.cache)))
             if self.xl:
                 pe, _, pooled, _ = self.pipe.encode_prompt(prompt=prompt, device=DEV, num_images_per_prompt=1,
                                                            do_classifier_free_guidance=False)
@@ -98,15 +90,13 @@ class Dream:
                 self.cache[prompt] = (pe, None)
         return self.cache[prompt]
 
-    def cond_at(self, t):
-        """The worlds in turn, each held world_secs and cross-faded into the next over its last `fade` seconds."""
-        n = len(self.worlds)
-        wi = int(t // self.world_secs) % n
-        f = (t - (t // self.world_secs) * self.world_secs - (self.world_secs - self.fade)) / self.fade
-        f = float(np.clip(f, 0, 1))
-        f = f * f * (3 - 2 * f)
-        c0, c1 = self.embed(self.worlds[wi]), self.embed(self.worlds[(wi + 1) % n])
-        return (torch.lerp(c0[0], c1[0], f), None if c0[1] is None else torch.lerp(c0[1], c1[1], f)), wi, f
+    def cond_of(self, worlds):
+        """[(text, weight), ...] → one conditioning: the worlds' embeddings blended by their share of the weight."""
+        ws = [(t.strip(), max(0.0, float(w))) for t, w in worlds if t and t.strip()] or [(DEFAULT_WORLDS[0], 1.0)]
+        total = sum(w for _, w in ws)
+        es = [(self.embed(t), w / total if total > 0 else 1 / len(ws)) for t, w in ws]
+        pe = sum(e[0] * w for e, w in es)
+        return pe, None if es[0][0][1] is None else sum(e[1] * w for e, w in es)
 
     def latent_map(self, m, blur):
         lm = self.lm
@@ -128,9 +118,11 @@ class Dream:
         return F.grid_sample(x, g.to(x.dtype), mode='bilinear', padding_mode='border', align_corners=True)
 
     @torch.no_grad()
-    def step(self, frame, t, loud=0.0, hit=0.0):
-        """One show frame (uint8 HxWx3, any size) at song time t → the dream as a float tensor 1x3xhxw in -1..1."""
-        k = self.feel
+    def step(self, frame, worlds, dt=1 / 30, **feel):
+        """One show frame (uint8 HxWx3, any size), the worlds [(text, weight), ...] and the seconds since the last frame
+        → the dream as a float tensor 1x3xhxw in -1..1. feel overrides the defaults for this frame only."""
+        k = {**self.feel, **{a: float(b) for a, b in feel.items() if b is not None}}
+        n = 30 * min(max(dt, 0.0), 0.1)   # the frames' worth of time at 30 fps, so live at 15 fps feels like a 30 fps render
         x = torch.from_numpy(frame).to(DEV).permute(2, 0, 1)[None].half() / 255.0
         x = F.interpolate(x, size=(self.h, self.w), mode='area')
         e = self.taesd.encode(F.pad(x * 2 - 1, (self.m,) * 4, value=-1.0)).latents.float()
@@ -151,10 +143,10 @@ class Dream:
         m_new = self.latent_map(new, 2)
         # Mostly the live frame, so the model cannot drift off into its own attractor; a share of the last dream glues.
         z = e + (k['keep'] * (1 - m_new)) * (self.dream - e)
-        self.phase += (k['drift'] + k['drift_loud'] * loud) / self.fps
-        cond, self.world, self.fade_at = self.cond_at(t)
-        den = self.denoise(z, min(0.95, k['strength'] + k['strength_hit'] * hit), cond)
-        self.dream = self.dream + (k['rate'] + k['rate_new'] * m_new).clamp(0, 1) * (den - self.dream)
+        self.phase += k['drift'] * n / 30
+        den = self.denoise(z, min(0.95, max(0.05, k['strength'])), self.cond_of(worlds))
+        rate = 1 - (1 - (k['rate'] + k['rate_new'] * m_new).clamp(0, 1)) ** n
+        self.dream = self.dream + rate * (den - self.dream)
         m = self.m
         return self.taesd.decode(self.dream.half()).sample[..., m:m + self.h, m:m + self.w].clamp(-1, 1)
 
@@ -262,9 +254,9 @@ def main():
     ap.add_argument('--size', default='640x384', help="the dream's own size, without its margin")
     ap.add_argument('--margin', type=int, default=64, help='black margin the model dreams into and we cut away')
     ap.add_argument('--fps', type=int, default=30)
-    ap.add_argument('--worlds', default='|'.join(DEFAULT_WORLDS))
-    ap.add_argument('--world-secs', type=float, default=5.0)
-    ap.add_argument('--fade', type=float, default=2.5)
+    ap.add_argument('--world', default=DEFAULT_WORLDS[0], help='the prompt the dream leans toward')
+    ap.add_argument('--hit', type=float, default=0.2, help='added to strength on an attack, falling with it')
+    ap.add_argument('--loud', type=float, default=0.5, help='added drift, radians a second, when loud')
     ap.add_argument('--look', default='dream', choices=['dream', 'under'])
     ap.add_argument('--sbs', action='store_true', help='the show on the left, the dream on the right')
     ap.add_argument('--seed', type=int, default=7)
@@ -276,8 +268,7 @@ def main():
     dur = a.t1 - a.t0
     n = int(round(dur * a.fps))
     print(f'loading {a.model} at {sw}x{sh} ...', flush=True)
-    d = Dream(a.model, (sw, sh), a.seed, [w.strip() for w in a.worlds.split('|') if w.strip()], a.world_secs, a.fade,
-              a.fps, a.margin, **{k: getattr(a, k) for k in FEEL})
+    d = Dream(a.model, (sw, sh), a.seed, a.margin, **{k: getattr(a, k) for k in FEEL})
     loud, hit = audio_drives(a.src, a.t0, dur, a.fps)
 
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
@@ -293,7 +284,8 @@ def main():
         lo, hi = float(loud[i]), float(hit[i])
         torch.cuda.synchronize()
         t_start = time.perf_counter()
-        img = d.step(frame, i / a.fps, lo, hi)
+        img = d.step(frame, [(a.world, 1.0)], 1 / a.fps, strength=d.feel['strength'] + a.hit * hi,
+                     drift=d.feel['drift'] + a.loud * lo)
         torch.cuda.synchronize()
         core_ms.append((time.perf_counter() - t_start) * 1000)
         img = to_rgb(img, W, H)
@@ -302,8 +294,7 @@ def main():
         out = np.concatenate([frame, img], axis=1) if a.sbs else img
         enc.stdin.write(np.ascontiguousarray(out).tobytes())
         if i % 30 == 0:
-            print(f'frame {i}/{n}  {core_ms[-1]:.1f} ms  loud {lo:.2f} hit {hi:.2f} world {d.world} fade {d.fade_at:.2f}',
-                  flush=True)
+            print(f'frame {i}/{n}  {core_ms[-1]:.1f} ms  loud {lo:.2f} hit {hi:.2f}', flush=True)
     enc.stdin.close()
     enc.wait()
     subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', silent, '-ss', f'{a.t0}', '-t', f'{dur}', '-i', a.src,

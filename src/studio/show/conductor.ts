@@ -6,13 +6,14 @@
  * moves how present gets its knobs here, at every step, as a function of the time: the runtime knows nothing of it.
  */
 import type { Stepper } from '../../widgets/driver';
-import { resolveKnobs } from '../../widgets/features';
+import { knobValue, newFeatures, resolveKnobs } from '../../widgets/features';
 import { studioLayers } from '../../widgets/layers-source';
 import type { RuntimeLike, Slot } from '../../widgets/runtime';
-import type { InstanceSpec, Param, SlotLayer, WidgetMeta } from '../../widgets/types';
+import type { Features, InstanceSpec, Param, SlotLayer, WidgetMeta } from '../../widgets/types';
+import { dreamAt, type DreamFrame } from './dream';
 import { heardPicks } from './note-values';
 import { clipsAt, entriesBetween, scheduleAt, type ScheduledWidget } from './schedule';
-import { hasHowPresent, instanceKey, listenOf, picksId, sortedClips, widgetOfKey, type KnobSetting, type Show } from './show';
+import { DREAM, hasHowPresent, instanceKey, listenOf, picksId, sortedClips, widgetOfKey, type KnobSetting, type Show } from './show';
 
 /** A slot with its layer. */
 export type ShowSlot = Slot & { layer?: SlotLayer };
@@ -20,6 +21,9 @@ export type ShowSlot = Slot & { layer?: SlotLayer };
 export interface ShowRuntime extends Omit<RuntimeLike, 'load' | 'step'> {
   load(specs: readonly (string | InstanceSpec)[]): void;
   step(t: number, dt: number, slots: readonly ShowSlot[]): void;
+  /** What the dream's knobs follow: the song's features, or an instance's own. A runtime without them gives no drives. */
+  readonly ctx?: { feat: Features };
+  instance?(key: string): { own: boolean; feat: Features } | undefined;
 }
 
 /** The instances of a show, one per clip, in the order a show is saved. own: it listens to a part or has a curve.
@@ -36,11 +40,12 @@ export function showInstances(show: Show): InstanceSpec[] {
     how present, so it neither fades nor thins. */
 function slotLayer(w: ScheduledWidget, moved = false): SlotLayer | undefined {
   const pivots = moved ? undefined : w.pivots;
-  if (!pivots && !w.region) return undefined;
+  const region = w.widget === DREAM ? undefined : w.region;   // a dream's region is where the sidecar's picture goes, not a window to stamp
+  if (!pivots && !region) return undefined;
   const layer: SlotLayer = {};
   if (pivots) layer.pivots = pivots;
   if (pivots && w.thin) layer.thin = w.thin;
-  if (w.region) layer.region = w.region;
+  if (region) layer.region = region;
   return layer;
 }
 
@@ -115,6 +120,9 @@ export class Conductor implements Stepper {
   private loaded = new Map<string, string>();
   /** instance key → widget id, for the widget's knobs. */
   private widgetOf = new Map<string, string>();
+  /** The start of the run of dream clips last handed out (null: none playing), and whether the next frame starts the dream again. */
+  private dreamStart: number | null = null;
+  private dreamReset = false;
 
   /** meta: by widget id. marks: the times of the song's structure marks, sorted: what ctx.moment follows. */
   constructor(private readonly rt: ShowRuntime, show: Show, readonly meta: (widget: string) => WidgetMeta | undefined,
@@ -166,6 +174,33 @@ export class Conductor implements Stepper {
     }
     this.rt.step(t, dt, slots);
     this.lastT = t;
+  }
+
+  /** What the dream is told now (at the last step), or null when no dream clip dreams: knobs resolved as for every widget,
+      the drives from the dream clip's own pulse when it listens to a part. reset: a new run of dream clips began since the
+      last frame handed out. */
+  dreamNow(): DreamFrame | null {
+    const t = this.lastT, d = dreamAt(this.show, t, studioLayers().automationAt);
+    if (!d) { this.dreamStart = null; return null; }
+    if (d.start !== this.dreamStart) { this.dreamStart = d.start; this.dreamReset = true; }
+    const m = this.meta(DREAM), at = scheduleAt(this.show, t, this.meta);
+    if (!m) return null;
+    // Each playing dream clip's knobs, blended by its share, so a stitch of two clips glides from one feel to the other.
+    const knob: Record<string, number> = {};
+    for (const { clip, share } of d.clips) {
+      const w = at.find((x) => x.clip === clip.id);
+      if (!w) continue;
+      const states = resolveKnobs(m.params, this.knobsAt(w, t)), inst = this.rt.instance?.(w.id);
+      const feat = (inst?.own ? inst.feat : this.rt.ctx?.feat) ?? newFeatures();
+      for (const q of m.params) knob[q.key] = (knob[q.key] ?? 0) + share * knobValue(q as Param, states[q.key], feat);
+    }
+    const v = (key: string): number => knob[key] ?? 0;
+    const mix = d.mix * v('presence');
+    if (mix <= 0.002) return null;
+    const reset = this.dreamReset;
+    this.dreamReset = false;
+    return { t, worlds: d.worlds, mix, strength: Math.min(0.95, v('depth') * (0.5 + 0.5 * mix)), keep: v('glue'), rate: v('follow'),
+      drift: v('drift'), through: v('through'), reset, region: d.region };
   }
 
   /** A paused seek: reset(t − w.seconds), then steps of 1/w.hz s up to t, so the picture at t shows. QUICK (one second,

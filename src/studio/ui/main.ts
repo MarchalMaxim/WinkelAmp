@@ -303,8 +303,7 @@ async function boot(): Promise<void> {
   ui.panel.append(panel.el);
   // The selected clip's region, placed with handles on the stage (an SVG over the canvas, never drawn into it).
   const overlay = mountRegionOverlay(ui.stage, canvas, store);
-  const dp = dreamPort(params);
-  if (dp) mountDream(dp, { stage: ui.stage, canvas, audio, features: () => runtime.ctx.feat, time: () => player.time });
+  mountDream(dreamPort(params), { stage: ui.stage, canvas, audio, conductor });
 
   // Poster: the piece's name on black until the music starts.
   ui.poster.hidden = false;

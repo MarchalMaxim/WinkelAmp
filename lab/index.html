@@ -463,7 +463,7 @@ function paramHTML(tool, q) {
 
 function render() {
   const box = document.getElementById('tools'); box.innerHTML = ''; LIVE = [];
-  const list = [...TOOLS].sort((a, b) => sortKey(a) - sortKey(b));
+  const list = TOOLS.filter((t) => t.id !== 'dream').sort((a, b) => sortKey(a) - sortKey(b));   // the dream draws nothing: the studio's sidecar does
   for (const tool of list) {
     const d = document.createElement('div'); d.className = 'tool' + (active.has(tool.id) ? ' on' : ''); d.dataset.id = tool.id;
     let params = '';

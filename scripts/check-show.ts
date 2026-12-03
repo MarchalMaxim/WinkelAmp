@@ -35,6 +35,7 @@ function summarize(x: unknown): string[] {
     ];
     out.push(`${String(c.id)}  ${time(c.start)}-${time(c.end)}  track ${String(c.track)}  ${String(c.widget)}  listen ${String(c.listen ?? 'all')}`
       + `  knobs ${knobs || '-'}${flags.length ? `  ${flags.join(' ')}` : ''}`);
+    if (typeof c.world === 'string') out.push(`    world: ${c.world.length > 100 ? `${c.world.slice(0, 100)}…` : c.world}`);
   }
   const picks = o.picks && typeof o.picks === 'object' ? Object.entries(o.picks as Record<string, { notes?: unknown }>) : [];
   for (const [id, set] of picks) {

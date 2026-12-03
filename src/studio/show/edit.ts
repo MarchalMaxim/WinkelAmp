@@ -3,14 +3,15 @@
  * returns the input itself when an edit cannot apply (so the caller records nothing). From a valid show the result is valid.
  */
 import type { Listen, Pivot, Region } from '../../widgets/types';
+import { DEFAULT_WORLDS } from './dream';
 import { matchMarks, type Mark } from './melody';
 import type { PickNote } from './note-values';
 import {
-  DEFAULT_FADE, LONGEST_STEP, MAX_FADE, MAX_PIVOTS, MIN_CLIP, clipEnums, freeTrack, isListen, nextClipId, overlaps, picksId, picksListen, repairPickNotes, repairPivots, repairRegion, topTrack,
+  DEFAULT_FADE, DREAM, LONGEST_STEP, MAX_FADE, MAX_PIVOTS, MAX_WORLD, MIN_CLIP, clipEnums, freeTrack, isListen, nextClipId, overlaps, picksId, picksListen, repairPickNotes, repairPivots, repairRegion, topTrack,
   type Clip, type ClipEnumKey, type ClipEnums, type KnobSetting, type PickSet, type Show, type Span,
 } from './show';
 
-export type ClipPatch = { listen?: Listen | null; region?: Region | null; intensity?: Pivot[] | null; fade?: number | null } & { [K in ClipEnumKey]?: ClipEnums[K] | null };
+export type ClipPatch = { listen?: Listen | null; region?: Region | null; intensity?: Pivot[] | null; fade?: number | null; world?: string | null } & { [K in ClipEnumKey]?: ClipEnums[K] | null };
 
 export type ShowEdit =
   /** A new clip; without a track, on top of what plays over its span. */
@@ -39,11 +40,11 @@ export type ShowEdit =
     edge. duration: the song's length; without it clips have no end to keep to. */
 export interface EditEnv { curve: (p: readonly Pivot[] | undefined, t: number) => number; duration?(): number }
 
-/** The undo group of a region or intensity edit (a handle or pivot drag is one step), else undefined. */
+/** The undo group of a region, intensity or world edit (a drag or a burst of typing is one step), else undefined. */
 export function editGroup(e: ShowEdit): string | undefined {
   if (e.kind !== 'setClip') return undefined;
   const keys = Object.keys(e.patch).filter((k) => (e.patch as Record<string, unknown>)[k] !== undefined);
-  return keys.length === 1 && (keys[0] === 'region' || keys[0] === 'intensity') ? `${keys[0]}:${e.clip}` : undefined;
+  return keys.length === 1 && (keys[0] === 'region' || keys[0] === 'intensity' || keys[0] === 'world') ? `${keys[0]}:${e.clip}` : undefined;
 }
 
 const ms = (t: number): number => Math.round(t * 1000) / 1000 || 0;
@@ -157,6 +158,7 @@ export function applyEdit(show: Show, e: ShowEdit, env?: EditEnv): Show {
       const span = { start, end }, track = e.track === undefined ? topTrack(C, span) : freeTrack(C, span, e.track);
       const clip: Clip = { id: nextClipId(C), start, end, track, widget: e.widget };
       if (e.listen !== undefined && e.listen !== 'all') clip.listen = e.listen;
+      if (e.widget === DREAM) clip.world = DEFAULT_WORLDS[0];   // a dream with no words dreams nothing
       return { ...show, clips: [...C, clip] };
     }
     case 'removeClip': {
@@ -257,6 +259,10 @@ export function applyEdit(show: Show, e: ShowEdit, env?: EditEnv): Show {
         const cap = Math.max(MAX_PIVOTS, c.intensity?.length ?? 0);
         if (piv && piv.length > cap) piv = piv.slice(0, cap);
         if (piv) next.intensity = piv; else delete next.intensity;
+      }
+      if (p.world !== undefined) {
+        const w = p.world === null ? '' : p.world.trim().slice(0, MAX_WORLD);
+        if (w) next.world = w; else delete next.world;
       }
       if (p.fade !== undefined) {
         if (p.fade === null) delete next.fade;

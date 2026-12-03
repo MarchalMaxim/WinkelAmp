@@ -177,6 +177,11 @@ button.link:hover { color: var(--fg); }
 .fade input { width: 100%; accent-color: var(--on); margin: 0; }
 .fade output { color: var(--fg); font-variant-numeric: tabular-nums; min-width: 44px; text-align: right; }
 
+.world { display: grid; gap: 4px; margin-top: 16px; font-size: 13px; color: var(--dim); }
+.world textarea { width: 100%; box-sizing: border-box; resize: vertical; font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
+.world-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.world-chips .chip { font-size: 12px; padding: 2px 8px; }
+
 .layers { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .layer { border: 1px solid var(--line); border-left: 3px solid hsl(var(--hue, 0) 34% 44%); border-radius: 6px; background: var(--card); padding: 6px 6px 6px 10px; min-width: 0; }
 .layer.open { background: #160f13; border-color: #3a2c31; border-left-color: hsl(var(--hue, 0) 44% 54%); padding-bottom: 12px; }

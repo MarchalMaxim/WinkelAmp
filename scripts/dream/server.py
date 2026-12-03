@@ -1,11 +1,14 @@
 """The dream sidecar for the studio: a WebSocket on 127.0.0.1 that dreams over the stage frames the page sends.
 
-  npm run dream [-- --port 5177 --model sd-turbo --size 640x384 --worlds "a|b|c" --world-secs 6]
+  npm run dream [-- --port 5177 --model sd-turbo --size 640x384]
 
-Binary in:  16-byte header (t, loud, hit as float32 LE, seq as uint32 LE) + a JPEG of the stage.
-Binary out: a JPEG of the dream at the dream's working size.
-Text in (JSON): {"reset":true}, {"worlds":[...]}, {"feel":{...}}.
-The client keeps one frame in flight, so latency stays one step.
+Binary in:  u32 LE length, that many bytes of JSON (a DreamFrame, see src/studio/show/dream.ts), then a JPEG of the
+            stage. DreamFrame: {t, worlds: [[text, weight], ...], mix, strength, keep, rate, drift, through, reset,
+            region}. The sidecar reads worlds, strength, keep, rate, drift and reset; the page composites the rest.
+Binary out: a JPEG of the dream for the whole stage at the dream's working size; empty means skip this frame.
+Text in:    {"worlds": [...]} embeds those worlds ahead of their first frame.
+The client keeps one frame in flight, so latency stays one step. Rates follow the wall clock between frames, so a
+paused stage still settles into a world typed while paused.
 """
 import argparse, asyncio, io, json, os, re, struct, sys, time
 
@@ -14,10 +17,32 @@ from PIL import Image
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import websockets
-from dream import Dream, FEEL, to_rgb
+from dream import Dream, DEFAULT_WORLDS, to_rgb
 
 LOCAL = re.compile(r'^https?://(localhost|127\.0\.0\.1)(:\d+)?$')
-HEAD = struct.Struct('<fffI')
+LEN = struct.Struct('<I')
+# The DreamFrame fields the sidecar uses, with the range it accepts.
+FEEL_RANGE = {'strength': (0.05, 0.95), 'keep': (0.0, 0.8), 'rate': (0.0, 1.0), 'drift': (0.0, 3.0)}
+
+
+def worlds_of(f):
+    out = []
+    for item in f.get('worlds') or []:
+        if isinstance(item, (list, tuple)) and len(item) == 2 and isinstance(item[0], str):
+            try:
+                out.append((item[0][:400], float(item[1])))
+            except (TypeError, ValueError):
+                pass
+    return out
+
+
+def feel_of(f):
+    out = {}
+    for k, (lo, hi) in FEEL_RANGE.items():
+        v = f.get(k)
+        if isinstance(v, (int, float)) and np.isfinite(v):
+            out[k] = min(hi, max(lo, float(v)))
+    return out
 
 
 def main():
@@ -25,27 +50,37 @@ def main():
     ap.add_argument('--port', type=int, default=5177)
     ap.add_argument('--model', default='sd-turbo')
     ap.add_argument('--size', default='640x384')
-    ap.add_argument('--worlds', default='', help='prompt worlds, separated by |')
-    ap.add_argument('--world-secs', type=float, default=6.0)
-    ap.add_argument('--fade', type=float, default=3.0)
     ap.add_argument('--seed', type=int, default=7)
     ap.add_argument('--quality', type=int, default=85)
     a = ap.parse_args()
     w, h = (int(v) for v in a.size.split('x'))
     print(f'loading {a.model} at {w}x{h}...', flush=True)
-    worlds = [x.strip() for x in a.worlds.split('|') if x.strip()] or None
-    dream = Dream(model=a.model, size=(w, h), seed=a.seed, worlds=worlds, world_secs=a.world_secs, fade=a.fade)
-    dream.step(np.zeros((360, 640, 3), np.uint8), 0.0)   # warm the kernels before the first client waits on them
+    dream = Dream(model=a.model, size=(w, h), seed=a.seed)
+    dream.step(np.zeros((360, 640, 3), np.uint8), [(DEFAULT_WORLDS[0], 1.0)])   # warm the kernels before a client waits
     dream.reset()
     lock = asyncio.Lock()   # one GPU, one dream: clients take turns
-    stats = {'n': 0, 'ms': 0.0, 't0': time.time()}
+    stats = {'n': 0, 'ms': 0.0, 't0': time.time(), 'world': ''}
+    clock = {'at': None}
 
-    def run(frame, t, loud, hit):
+    def run(frame, f):
         t0 = time.perf_counter()
-        rgb = to_rgb(dream.step(frame, t, loud, hit), w, h)
+        if f.get('reset') or clock['at'] is None:
+            dream.reset()
+            dt = 1 / 30
+        else:
+            dt = t0 - clock['at']
+        clock['at'] = t0
+        worlds = worlds_of(f)
+        if worlds:
+            stats['world'] = max(worlds, key=lambda x: x[1])[0]
+        rgb = to_rgb(dream.step(frame, worlds, dt, **feel_of(f)), w, h)
         buf = io.BytesIO()
         Image.fromarray(rgb).save(buf, 'JPEG', quality=a.quality)
         return buf.getvalue(), (time.perf_counter() - t0) * 1000
+
+    def warm(worlds):
+        for x in worlds:
+            dream.embed(x)
 
     async def handler(ws):
         origin = ws.request.headers.get('Origin')
@@ -53,30 +88,32 @@ def main():
             await ws.close(1008, 'local pages only')
             return
         print('client connected', flush=True)
+        clock['at'] = None   # a new page starts a new dream
         loop = asyncio.get_running_loop()
         try:
             async for msg in ws:
                 if isinstance(msg, str):
                     try:
                         c = json.loads(msg)
-                        async with lock:   # never under a step running in the executor thread
-                            if c.get('reset'): dream.reset()
-                            if isinstance(c.get('worlds'), list) and c['worlds']: dream.set_worlds([str(x) for x in c['worlds']])
-                            if isinstance(c.get('feel'), dict): dream.feel.update({k: float(v) for k, v in c['feel'].items() if k in FEEL})
-                    except (ValueError, TypeError, AttributeError) as e:
+                        if isinstance(c, dict) and isinstance(c.get('worlds'), list):
+                            async with lock:   # never under a step running in the executor thread
+                                await loop.run_in_executor(None, warm, [str(x)[:400] for x in c['worlds'] if x])
+                    except (ValueError, TypeError) as e:
                         print('bad control message:', e, flush=True)
                     continue
-                if len(msg) <= HEAD.size: continue
-                t, loud, hit, _seq = HEAD.unpack_from(msg)
                 try:
-                    frame = np.asarray(Image.open(io.BytesIO(msg[HEAD.size:])).convert('RGB'))
+                    (n,) = LEN.unpack_from(msg)
+                    f = json.loads(msg[LEN.size:LEN.size + n].decode('utf-8'))
+                    if not isinstance(f, dict):
+                        raise ValueError('the header is not an object')
+                    frame = np.asarray(Image.open(io.BytesIO(msg[LEN.size + n:])).convert('RGB'))
                 except Exception as e:
                     print('bad frame:', e, flush=True)
                     await ws.send(b'')   # an empty answer keeps the client's one-in-flight rule moving
                     continue
                 try:
                     async with lock:
-                        out, ms = await loop.run_in_executor(None, run, frame, t, min(1, max(0, loud)), min(1, max(0, hit)))
+                        out, ms = await loop.run_in_executor(None, run, frame, f)
                 except Exception as e:   # a failed step answers empty, as a bad frame does, and the dream goes on
                     print('step failed:', e, flush=True)
                     await ws.send(b'')
@@ -85,7 +122,8 @@ def main():
                 stats['n'] += 1; stats['ms'] += ms
                 if time.time() - stats['t0'] >= 3:
                     dt = time.time() - stats['t0']
-                    print(f"{stats['n'] / dt:.1f} fps, step {stats['ms'] / stats['n']:.1f} ms", flush=True)
+                    print(f"{stats['n'] / dt:.1f} fps, step {stats['ms'] / stats['n']:.1f} ms, {stats['world'][:50]}",
+                          flush=True)
                     stats.update(n=0, ms=0.0, t0=time.time())
         except websockets.ConnectionClosed:
             pass

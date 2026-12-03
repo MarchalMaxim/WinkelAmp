@@ -6,7 +6,7 @@
 import { TRACK_IDS } from '../pack/instruments';
 import type { SongPack } from '../pack/pack';
 import type { Layer } from '../show/show';
-import { instanceKey, listenOf } from '../show/show';
+import { DREAM, instanceKey, listenOf } from '../show/show';
 import { studioLayers } from '../../widgets/layers-source';
 import { labTagWords, labTags } from '../../widgets/sources';
 import { tagsOf } from '../../widgets/tags';
@@ -145,7 +145,7 @@ export class Panel {
       body.innerHTML = noClipHtml(this.picking);
     } else {
       const entry = this.d.catalogue.get(c.widget), m = entry?.meta, err = this.d.errors()[instanceKey(c)];
-      body.innerHTML = clipHtml({ name: m?.name ?? c.widget, verdict: m ? verdictTag(m) : '<span class="tag v-drop">missing</span>', blurb: m?.blurb ?? '', hue: widgetHue(c.widget), picking: this.picking, ...(err ? { err } : {}) });
+      body.innerHTML = clipHtml({ name: m?.name ?? c.widget, verdict: m ? verdictTag(m) : '<span class="tag v-drop">missing</span>', blurb: m?.blurb ?? '', hue: widgetHue(c.widget), picking: this.picking, dream: c.widget === DREAM, ...(err ? { err } : {}) });
       wireClip(body, this.d.store, { time: this.d.time, seek: this.d.seek });
       body.querySelector('[data-defaults]')!.addEventListener('click', () => {
         const group = `defaults:${c.id}:${++this.knobDrag}`, now = selectedClip(this.d.store.state);

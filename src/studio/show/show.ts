@@ -33,7 +33,12 @@ export type ClipEnums = { [K in ClipEnumKey]?: (typeof CLIP_ENUMS)[K][number] };
 export const clipEnums = Object.entries(CLIP_ENUMS) as [ClipEnumKey, readonly string[]][];
 const CLIP_ENUM_KEYS = clipEnums.map(([k]) => k);
 /** listen absent or 'all': all notes. intensity: pivots in song seconds inside the clip, sorted by t. */
-export interface Layer extends ClipEnums { widget: string; listen?: Listen; knobs?: Record<string, KnobSetting>; region?: Region; intensity?: Pivot[] }
+export interface Layer extends ClipEnums { widget: string; listen?: Listen; knobs?: Record<string, KnobSetting>; region?: Region; intensity?: Pivot[];
+  /** A dream clip's world: the words the dream is told (the dream widget only). */
+  world?: string }
+/** The widget whose clips are dreams: the sidecar's one-step diffusion model dreams over the stage. */
+export const DREAM = 'dream';
+export const MAX_WORLD = 400;
 /** Whether a curve can move how present: the widget has the slider. Without it, the curve fades. */
 export const hasHowPresent = (params: readonly { key: string }[]): boolean => params.some((q) => q.key === 'presence');
 /** A widget placed on the timeline. id: stable, unique in the show. track: 0 is drawn first (the bottom). fade: seconds it
@@ -57,7 +62,7 @@ const COMPOSERS = ['auto', 'claude', 'user'];
 const KEYS = {
   show: ['version', 'id', 'song', 'title', 'composer', 'clips', 'picks'],
   composer: ['by', 'at'],
-  clip: ['id', 'start', 'end', 'track', 'fade', 'widget', 'listen', 'knobs', 'region', 'intensity', ...CLIP_ENUM_KEYS],
+  clip: ['id', 'start', 'end', 'track', 'fade', 'widget', 'listen', 'knobs', 'region', 'intensity', 'world', ...CLIP_ENUM_KEYS],
   knob: ['base', 'drive', 'depth'],
   region: ['mode', 'shape', 'x', 'y', 'w', 'h', 'rot', 'feather', 'blend', 'fit'],
   pivot: ['t', 'v', 'shape', 'bend'],
@@ -182,7 +187,7 @@ export function validateShow(x: unknown, c: ShowContext = {}): { errors: Issue[]
     }
     validateLayer(o, at, timesOk ? { start, end } : null, c, sets, err, warn, typos);
   });
-  const most = mostAtOnce(placed);
+  const most = mostAtOnce(placed.filter((p) => (clips[p.i] as { widget?: unknown }).widget !== DREAM));   // a dream draws no layer of its own
   if (most > MAX_LAYERS) warn('clips', `${most} clips play at once: more than ${MAX_LAYERS} gets muddy and slow`);
   if (x.picks !== undefined) validatePicks(x.picks, clips, err, warn, typos);
   return { errors, warnings };
@@ -238,6 +243,11 @@ function validateLayer(l: Record<string, unknown>, at: string, span: Span | null
   const present = l.intensityMoves === 'present' && !!meta;
   if (present && !hasHowPresent(meta!.params)) warn(`${at}.intensityMoves`, `'${l.widget}' has no how present slider: its curve fades it`);
   if (l.thin === 'loud' && present && hasHowPresent(meta!.params)) warn(`${at}.thin`, 'its curve moves how present, which drops no attacks');
+  if (l.world !== undefined) {
+    if (typeof l.world !== 'string' || l.world.length > MAX_WORLD) err(`${at}.world`, `not a string of at most ${MAX_WORLD} characters`);
+    else if (l.widget !== DREAM) warn(`${at}.world`, `only a '${DREAM}' clip has a world`);
+  }
+  if (l.widget === DREAM && (typeof l.world !== 'string' || !l.world.trim())) warn(`${at}.world`, 'a dream clip with no world dreams nothing');
   if (l.knobs === undefined) return;
   if (!isObj(l.knobs)) { err(`${at}.knobs`, 'not an object { key: value }'); return; }
   for (const [key, v] of Object.entries(l.knobs)) {
@@ -510,6 +520,10 @@ function repairClip(x: Clip, at: string, c: ShowContext, sets: ReadonlySet<strin
   if (l.intensity !== undefined) {
     const p = repairPivots(l.intensity, `${at}.intensity`, { start: x.start, end: x.end }, fix);
     if (p) l.intensity = p; else delete l.intensity;
+  }
+  if (l.world !== undefined) {
+    const w = typeof l.world === 'string' ? l.world.trim().slice(0, MAX_WORLD) : '';
+    if (w) { if (w !== l.world) fix(`${at}.world`, 'trimmed'); l.world = w; } else { fix(`${at}.world`, 'was empty or not a string: removed'); delete l.world; }
   }
   for (const [k, allowed] of clipEnums) {
     if (l[k] !== undefined && !allowed.includes(l[k] as string)) { fix(`${at}.${k}`, `was not ${allowed.map((a) => `'${a}'`).join(' or ')}: removed`); delete l[k]; }
