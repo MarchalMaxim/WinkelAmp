@@ -13,6 +13,7 @@
     "picker-check": "node scripts/checks/picker-check.mjs",
     "fidelity": "node scripts/fidelity.mjs",
     "ears": "tsx scripts/ears/server.ts",
+    "dream": "node scripts/dream/start.mjs",
     "ingest": "tsx scripts/ingest.ts",
     "augment-pack": "tsx scripts/augment-pack.ts",
     "lab-notes": "tsx scripts/lab-notes.ts",

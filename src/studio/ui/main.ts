@@ -23,6 +23,7 @@ import { tagsOf } from '../../widgets/tags';
 import type { WidgetMeta } from '../../widgets/types';
 import { SongAdder, takeFlash } from './add-song';
 import { ApiError, connectStore, type LibraryEntry, type ShowStore } from './api';
+import { dreamPort, mountDream } from './dream';
 import { duplicateSelected, removeSelected, splitAt } from './clip-actions';
 import { icon } from './icons';
 import { installKeys } from './keys';
@@ -302,6 +303,8 @@ async function boot(): Promise<void> {
   ui.panel.append(panel.el);
   // The selected clip's region, placed with handles on the stage (an SVG over the canvas, never drawn into it).
   const overlay = mountRegionOverlay(ui.stage, canvas, store);
+  const dp = dreamPort(params);
+  if (dp) mountDream(dp, { stage: ui.stage, canvas, audio, features: () => runtime.ctx.feat, time: () => player.time });
 
   // Poster: the piece's name on black until the music starts.
   ui.poster.hidden = false;
