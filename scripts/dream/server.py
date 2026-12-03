@@ -17,34 +17,10 @@ from PIL import Image
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import websockets
-from dream import Dream, DEFAULT_WORLDS, to_rgb
+from dream import Dream, DEFAULT_WORLDS, to_rgb, worlds_of, feel_of
 
 LOCAL = re.compile(r'^https?://(localhost|127\.0\.0\.1)(:\d+)?$')
 LEN = struct.Struct('<I')
-# The DreamFrame fields the sidecar uses, with the range it accepts.
-FEEL_RANGE = {'strength': (0.05, 0.95), 'keep': (0.0, 0.8), 'rate': (0.0, 1.0), 'drift': (0.0, 3.0)}
-
-
-def worlds_of(f):
-    out = []
-    for item in f.get('worlds') or []:
-        if isinstance(item, (list, tuple)) and len(item) == 2 and isinstance(item[0], str):
-            try:
-                out.append((item[0][:400], float(item[1])))
-            except (TypeError, ValueError):
-                pass
-    return out
-
-
-def feel_of(f):
-    out = {}
-    for k, (lo, hi) in FEEL_RANGE.items():
-        v = f.get(k)
-        if isinstance(v, (int, float)) and np.isfinite(v):
-            out[k] = min(hi, max(lo, float(v)))
-    return out
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--port', type=int, default=5177)

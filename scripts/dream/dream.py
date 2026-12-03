@@ -12,7 +12,7 @@ The noise is one fixed field slowly rotated toward a second, so the dream drifts
 blend of prompts weighted by the show's dream clips, so one world turns into the next without a cut. Dream.step is the
 whole frame; server.py runs the same step for the studio.
 """
-import argparse, math, os, subprocess, sys, time
+import argparse, json, math, os, subprocess, sys, time
 
 import numpy as np
 import torch
@@ -24,6 +24,8 @@ MODELS = {
 }
 W, H = 1280, 720
 DEV = 'cuda'
+# The DreamFrame fields the dream reads, with the range it accepts.
+FEEL_RANGE = {'strength': (0.05, 0.95), 'keep': (0.0, 0.8), 'rate': (0.0, 1.0), 'drift': (0.0, 3.0)}
 
 DEFAULT_WORLDS = [
     'macro photograph of glowing ink smoke blooming in dark water, soft light, depth of field',
@@ -244,9 +246,115 @@ def audio_drives(path, t0, dur, fps):
     return loud, hit
 
 
+def worlds_of(f):
+    out = []
+    for item in f.get('worlds') or []:
+        if isinstance(item, (list, tuple)) and len(item) == 2 and isinstance(item[0], str):
+            try:
+                out.append((item[0][:400], float(item[1])))
+            except (TypeError, ValueError):
+                pass
+    return out
+
+
+def feel_of(f):
+    out = {}
+    for k, (lo, hi) in FEEL_RANGE.items():
+        v = f.get(k)
+        if isinstance(v, (int, float)) and np.isfinite(v):
+            out[k] = min(hi, max(lo, float(v)))
+    return out
+
+
+def stage_mask(w, h, region, feather=0.06):
+    """The studio's region mask (src/studio/ui/dream.ts): a rect blurred by feather x the smaller side / 2, an edge on the
+    stage's border running past it. A box blurred by a Gaussian is a product of two erf ramps, so it is exact and cheap."""
+    if not region:
+        return None
+    x, y, rw, rh = region
+    edge = feather * min(w, h)
+    out, sig = 2 * edge, edge / 2
+    x0 = -out if x <= 0.001 else x * w
+    y0 = -out if y <= 0.001 else y * h
+    x1 = w + out if x + rw >= 0.999 else (x + rw) * w
+    y1 = h + out if y + rh >= 0.999 else (y + rh) * h
+
+    def ramp(n, a, b):
+        c = (torch.arange(n, device=DEV, dtype=torch.float32) + 0.5)
+        s = sig * math.sqrt(2)
+        return 0.5 * (torch.erf((c - a) / s) - torch.erf((c - b) / s))
+    return ramp(h, y0, y1)[:, None] * ramp(w, x0, x1)[None, :]
+
+
+def probe_master(path):
+    out = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,r_frame_rate',
+                          '-of', 'csv=p=0', path], stdout=subprocess.PIPE, check=True, text=True).stdout.strip().split(',')
+    num, den = out[2].split('/')
+    return int(out[0]), int(out[1]), float(num) / float(den)
+
+
+def plan_main(a):
+    """--plan: every frame of a rendered master, dreamt as the studio would dream it, from a plan of one DreamFrame (or null)
+    per frame (npm run render-show writes it). The frames are composited here exactly as the page does."""
+    plan = [json.loads(l) for l in open(a.plan, encoding='utf-8') if l.strip()]
+    mw, mh, fps = probe_master(a.master)
+    sw, sh = (int(v) for v in a.size.lower().split('x'))
+    print(f'loading {a.model} at {sw}x{sh} ...', flush=True)
+    d = Dream(a.model, (sw, sh), a.seed, a.margin, **{k: getattr(a, k) for k in FEEL})
+    torch.backends.cudnn.benchmark = False   # the same plan must give the same pixels
+    torch.backends.cudnn.deterministic = True
+    os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
+    dec = subprocess.Popen(['ffmpeg', '-v', 'error', '-i', a.master, '-vf', 'scale=in_color_matrix=bt709:in_range=tv,format=rgb24',
+                            '-f', 'rawvideo', '-'], stdout=subprocess.PIPE)
+    enc = subprocess.Popen(['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{mw}x{mh}',
+                            '-r', f'{fps}', '-i', '-', '-i', a.master, '-map', '0:v', '-map', '1:a?',
+                            '-vf', 'scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,'
+                                   'setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv',
+                            '-c:v', 'libx264', '-crf', '16', '-preset', 'medium', '-colorspace', 'bt709', '-color_primaries', 'bt709',
+                            '-color_trc', 'bt709', '-color_range', 'tv', '-c:a', 'copy', '-shortest', '-movflags', '+faststart', a.out],
+                           stdin=subprocess.PIPE)
+    size, n, prev_null, t0, dreamt = mw * mh * 3, len(plan), True, time.perf_counter(), 0
+    for i, f in enumerate(plan):
+        b = dec.stdout.read(size)
+        if len(b) < size:
+            print(f'warning  the master has {i} frames, the plan {n}', flush=True)
+            break
+        frame = np.frombuffer(b, np.uint8).reshape(mh, mw, 3)
+        if f is None:
+            out = frame
+        else:
+            if f.get('reset') or prev_null:
+                d.reset()
+            img = d.step(frame, worlds_of(f), 1 / fps, **feel_of(f))
+            layer = (F.interpolate(img.float(), size=(mh, mw), mode='bicubic', align_corners=False).clamp(-1, 1) + 1) / 2
+            stage = torch.from_numpy(frame).to(DEV).permute(2, 0, 1)[None].float() / 255
+            t = min(1.0, max(0.0, float(f.get('through') or 0)))
+            if t > 0:
+                layer = (1 - t) * layer + t * torch.maximum(layer, stage)
+            k = min(1.0, max(0.0, float(f.get('mix') or 0)))
+            m = stage_mask(mw, mh, f.get('region'))
+            k = k if m is None else k * m[None, None]
+            res = stage * (1 - k) + layer * k
+            out = (res.clamp(0, 1) * 255 + 0.5).byte()[0].permute(1, 2, 0).contiguous().cpu().numpy()
+            dreamt += 1
+        prev_null = f is None
+        enc.stdin.write(out.tobytes())
+        if (i + 1) % 300 == 0 or i + 1 == n:
+            rate = (i + 1) / (time.perf_counter() - t0)
+            print(f'dream frame {i + 1}/{n}  {rate:.1f} fps  ETA {(n - i - 1) / rate:.0f} s  ({dreamt} dreamt)', flush=True)
+    enc.stdin.close()
+    dec.stdout.close()
+    if enc.wait() != 0:
+        raise SystemExit('ffmpeg could not write the dream video')
+    dec.wait()
+    print(f'dream done: {a.out}  {n} frames, {dreamt} dreamt, {n / (time.perf_counter() - t0):.1f} fps', flush=True)
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('src')
+    ap.add_argument('src', nargs='?')
+    ap.add_argument('--plan', help='a jsonl of one DreamFrame (or null) per frame of --master: dream the whole master')
+    ap.add_argument('--master', help='with --plan: the rendered video to dream over')
     ap.add_argument('--from', dest='t0', type=float, default=0)
     ap.add_argument('--to', dest='t1', type=float, default=10)
     ap.add_argument('--out', required=True)
@@ -263,6 +371,12 @@ def main():
     for k, (v, h) in FEEL.items():
         ap.add_argument('--' + k.replace('_', '-'), dest=k, type=float, default=None, help=f'{h} (default {v})')
     a = ap.parse_args()
+    if a.plan:
+        if not a.master:
+            ap.error('--plan needs --master')
+        return plan_main(a)
+    if not a.src:
+        ap.error('a source video, or --plan with --master')
 
     sw, sh = (int(v) for v in a.size.lower().split('x'))
     dur = a.t1 - a.t0

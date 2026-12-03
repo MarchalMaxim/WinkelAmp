@@ -4,7 +4,7 @@
 //   npm run render-show -- <show id | show.json> [--scale 2] [--fps 60] [--hz 60] [--crf 13] [--preset slow]
 //                          [--master x264|x264-444|prores] [--share | --no-share] [--share-mb-per-min 15]
 //                          [--from 0] [--to <end>] [--out renders/<id>.mp4] [--framemd5 <file>] [--eta-probes K]
-//                          [--headed] [--keep]
+//                          [--no-dream] [--dream-model sd-turbo|sdxl-turbo] [--dream-size WxH] [--headed] [--keep]
 //
 // The show is shows/<id>.json (or the file given). Its own Vite server (from port 5190) and headless system Chrome open
 // render.html?show=<id>&scale=S (the studio's runtime and Conductor on a 1280·S × 720·S canvas, widgets still in 1280×720
@@ -33,8 +33,12 @@
 // `share →` and `sheet →` lines are read by the studio's export job: keep their shape. Started by that job (an IPC
 // channel), a { cancel: true } message stops it cleanly: Chrome, ffmpeg and the server closed and the temp folder (with
 // the partial video) removed, then exit 130 (on Windows a kill would skip all of that).
+// A show with a dream clip also gets <out>.dream.jsonl (what Conductor.dreamNow() said at every frame) and, after the master,
+// <out>-dream.mp4: scripts/dream/dream.py --plan dreams over every frame of the master (needs the wa-dream venv and a GPU;
+// without them one warning and the master stays). Closing line `dream → <path>`. The dream video has no share copy.
 // Videos carry the user's recordings: renders/ stays out of git. Needs ffmpeg on the PATH and Chrome.
 import { spawn, spawnSync } from 'node:child_process';
+import { homedir } from 'node:os';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -46,9 +50,9 @@ import { masterArgs, shareArgs, shareVideoKbps } from './lib/encode.mjs';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const USAGE = 'usage: npm run render-show -- <show id | show.json> [--scale 2] [--fps 60] [--hz 60] [--crf 13] [--preset slow] '
   + '[--master x264|x264-444|prores] [--share | --no-share] [--share-mb-per-min 15] [--from 0] [--to <end>] [--out renders/<id>.mp4] '
-  + '[--framemd5 <file>] [--eta-probes K] [--headed] [--keep]';
-const VALUED = ['out', 'fps', 'hz', 'from', 'to', 'crf', 'framemd5', 'scale', 'preset', 'master', 'share-mb-per-min', 'eta-probes'];
-const FLAGS = ['headed', 'keep', 'share', 'no-share'];
+  + '[--framemd5 <file>] [--eta-probes K] [--no-dream] [--dream-model sd-turbo|sdxl-turbo] [--dream-size WxH] [--headed] [--keep]';
+const VALUED = ['out', 'fps', 'hz', 'from', 'to', 'crf', 'framemd5', 'scale', 'preset', 'master', 'share-mb-per-min', 'eta-probes', 'dream-model', 'dream-size'];
+const FLAGS = ['headed', 'keep', 'share', 'no-share', 'no-dream'];
 const argv = process.argv.slice(2);
 const opts = {}, pos = [];
 for (let i = 0; i < argv.length; i++) {
@@ -72,6 +76,10 @@ const FPS = num('fps', 60), HZ = num('hz', 60), CRF = num('crf', 13), SCALE = nu
 const PRESET = opts.preset ?? 'slow', MASTER = opts.master ?? 'x264';
 if (opts.share && opts['no-share']) fail('--share or --no-share, not both');
 const SHARE = !opts['no-share'];
+const DREAM_MODEL = opts['dream-model'] ?? 'sd-turbo';
+if (!['sd-turbo', 'sdxl-turbo'].includes(DREAM_MODEL)) fail('--dream-model is sd-turbo or sdxl-turbo');
+const DREAM_SIZE = opts['dream-size'] ?? (DREAM_MODEL === 'sdxl-turbo' ? '1024x576' : '768x448');
+if (!/^\d+x\d+$/.test(DREAM_SIZE)) fail('--dream-size is WxH, e.g. 768x448');
 const SENDERS = 6;   // Chrome keeps six connections to one server: more would only queue
 const PREROLL = 3, BATCH = 30, CAL = 120;   // CAL: frames that calibrate the sampled ETA (a multiple of BATCH)
 // Measured in T9 on beethoven5 155–170 at 2× (2560×1440 60 fps master): the sound mux and both share passes, s per video
@@ -200,6 +208,8 @@ try {
   const asked = path.resolve(opts.out ?? path.join(ROOT, 'renders', show.id));
   const out = path.extname(asked) ? asked : asked + ext;   // --out renders/x gets the master's own extension
   const stem = out.replace(/\.[^./\\]+$/, '');
+  const planOut = `${stem}.dream.jsonl`, dreamOut = `${stem}-dream.mp4`;
+  const DREAMING = !opts['no-dream'] && show.clips.some((c) => c.widget === 'dream' && c.world?.trim());
   const shareOut = `${stem}-share.mp4`, sheetOut = `${stem}-sheet.png`;
   mkdirSync(path.dirname(out), { recursive: true });
   tmp = mkdtempSync(path.join(tmpdir(), 'wa-render-show-'));
@@ -297,6 +307,7 @@ try {
     };
   });
 
+  const plan = [];   // one DreamFrame (or null) per output frame
   const video = path.join(tmp, `video${ext}`), md5File = path.join(tmp, 'frames.md5');
   const ff = run('ffmpeg', ['-y', '-hide_banner', '-loglevel', 'error',
     ...masterArgs({ w: W, h: H, fps: FPS, crf: CRF, preset: PRESET, master: MASTER, out: video, frames: n, input: 'png' }),
@@ -315,7 +326,8 @@ try {
     // (a PNG of a busy 2× frame takes longer than drawing it, and one upload from Chrome only manages about 30 MB/s). The sink
     // puts them in order. The copy has to be this one: createImageBitmap changed a few pixels of a few frames, differently
     // each run, and reading the canvas itself would change how Chrome draws on it.
-    await page.evaluate(async ({ start, FPS, k0, k1, SENDERS }) => {
+    const got = await page.evaluate(async ({ start, FPS, k0, k1, SENDERS, dreaming }) => {
+      const dreams = [];
       const c = document.getElementById('c');
       const pool = (window.__senders ??= (() => {
         const source = `onmessage = async ({ data: { k, w, h, pixels, url } }) => {
@@ -345,13 +357,16 @@ try {
       shot.globalCompositeOperation = 'copy';
       for (let k = k0; k < k1; k++) {
         if (k > 0) window.renderTo(start + k / FPS);
+        if (dreaming) dreams.push(window.renderDream?.() ?? null);
         shot.drawImage(c, 0, 0);
         const pixels = shot.getImageData(0, 0, c.width, c.height).data.buffer;
         await pool.until(() => pool.free.length > 0);
         pool.free.pop().postMessage({ k, w: c.width, h: c.height, pixels, url: new URL(`/__frame?k=${k}`, location.href).href }, [pixels]);
       }
       await pool.until(() => pool.free.length === SENDERS);
-    }, { start, FPS, k0: k, k1: Math.min(n, k + BATCH), SENDERS });
+      return dreams;
+    }, { start, FPS, k0: k, k1: Math.min(n, k + BATCH), SENDERS, dreaming: DREAMING });
+    if (DREAMING) plan.push(...got);
     const now = Date.now(), done = Math.min(n, k + BATCH), per = (now - t0) / 1000 / done;
     if (profile && done === CAL) tCal = now;
     if (!eta && profile && done >= 2 * CAL && done < n) {
@@ -389,6 +404,26 @@ try {
     console.log(`frame md5s → ${path.resolve(opts.framemd5)}`);
   }
 
+  // The dream pass: the plan, then dream.py over every frame of the master.
+  let dreamed = null;
+  if (DREAMING) {
+    writeFileSync(planOut, plan.map((f) => JSON.stringify(f)).join('\n') + '\n');
+    const py = process.env.WINKELAMP_PY_DREAM
+      || path.join(homedir(), '.venvs', 'wa-dream', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
+    if (!existsSync(py)) console.log(`warning  no dream Python at ${py} (set WINKELAMP_PY_DREAM): the master is kept without the dream`);
+    else {
+      console.log(`dream pass: ${DREAM_MODEL} at ${DREAM_SIZE} over ${n} frames`);
+      const d = spawn(py, ['-u', path.join(ROOT, 'scripts', 'dream', 'dream.py'), '--plan', planOut, '--master', out, '--out', dreamOut,
+        '--model', DREAM_MODEL, '--size', DREAM_SIZE], { stdio: ['ignore', 'pipe', 'pipe'] });
+      procs.add(d); d.on('close', () => procs.delete(d));
+      d.stdout.on('data', (b) => process.stdout.write(b));
+      d.stderr.on('data', (b) => process.stderr.write(b));
+      const status = await new Promise((res) => { d.on('error', () => res(-1)); d.on('close', (c) => res(c)); });
+      if (status === 0 && existsSync(dreamOut)) dreamed = dreamOut;
+      else console.log(`warning  the dream pass failed (exit ${status}; no GPU or a missing package?): the master is kept without the dream`);
+    }
+  }
+
   // The share copy, in two passes over the master.
   let shareSecs = 0;
   if (SHARE) {
@@ -412,6 +447,7 @@ try {
   console.log(`master → ${out} (${mb(out)})`);
   if (SHARE) console.log(`share → ${shareOut} (${mb(shareOut)}; send it in WhatsApp as a document)`);
   console.log(`sheet → ${sheetOut}`);
+  if (dreamed) console.log(`dream → ${dreamed} (${mb(dreamed)})`);
   const errs = Object.entries(widgetErrors);
   if (errs.length) { console.log('widgets that stopped (the rest of the picture went on):'); for (const [id, e] of errs) console.log(`  ${id}: ${e}`); }
   if (pageErrors.length) { console.error(`page errors:\n  ${[...new Set(pageErrors)].join('\n  ')}`); code = 1; }

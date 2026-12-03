@@ -46,6 +46,8 @@ declare global {
     renderSeek?: (t: number, seed?: number) => number;
     renderStep?: (dt: number) => number;
     renderTo?: (t: number) => number;
+    /** a show page: what the dream is told at the frame just drawn (a DreamFrame), or null */
+    renderDream?: () => unknown;
     renderErrors?: Record<string, string>;
     renderReady?: boolean;
     renderFrameHash?: () => string;

@@ -5,7 +5,7 @@
  "title": "Chopin: Nocturne Op. 48 No. 1 (the sigh)",
  "composer": {
   "by": "claude",
-  "at": "2026-11-20T12:00:00.000Z"
+  "at": "2026-12-03T21:29:01.000Z"
  },
  "clips": [
   {
@@ -1136,6 +1136,299 @@
     "ring": 1.6
    },
    "track": 5
+  },
+  {
+   "id": "dream-frost",
+   "start": 85.2,
+   "end": 119.8,
+   "widget": "dream",
+   "listen": "picks:a-tread",
+   "fade": 0.5,
+   "knobs": {
+    "depth": {
+     "base": 0.5,
+     "drive": "+hit",
+     "depth": 0.2
+    },
+    "drift": {
+     "base": 0.05,
+     "drive": "+loud",
+     "depth": 0.15
+    },
+    "through": 0.2
+   },
+   "intensity": [
+    {
+     "t": 85.2,
+     "v": 0,
+     "shape": "ease"
+    },
+    {
+     "t": 89.4,
+     "v": 0.6
+    },
+    {
+     "t": 92.2,
+     "v": 0.6,
+     "shape": "ease"
+    },
+    {
+     "t": 104.2,
+     "v": 1
+    },
+    {
+     "t": 115.5,
+     "v": 1
+    },
+    {
+     "t": 119.6,
+     "v": 0
+    }
+   ],
+   "world": "frost crystals and moonlight spreading over dark glass, macro photograph, delicate",
+   "track": 17
+  },
+  {
+   "id": "dream-silk",
+   "start": 139.6,
+   "end": 184.2,
+   "widget": "dream",
+   "listen": "picks:b-hymn",
+   "fade": 0.5,
+   "knobs": {
+    "depth": {
+     "base": 0.55,
+     "drive": "+hit",
+     "depth": 0.25
+    },
+    "drift": {
+     "base": 0.05,
+     "drive": "+loud",
+     "depth": 0.15
+    },
+    "through": 0.25
+   },
+   "intensity": [
+    {
+     "t": 139.6,
+     "v": 0,
+     "shape": "ease"
+    },
+    {
+     "t": 143.4,
+     "v": 0.6
+    },
+    {
+     "t": 162.9,
+     "v": 0.7,
+     "shape": "ease"
+    },
+    {
+     "t": 170,
+     "v": 1
+    },
+    {
+     "t": 177.5,
+     "v": 1
+    },
+    {
+     "t": 184,
+     "v": 0
+    }
+   ],
+   "world": "silk ribbons turning into aurora over black water, surreal dream, soft light",
+   "track": 17
+  },
+  {
+   "id": "dream-ink",
+   "start": 195.3,
+   "end": 221,
+   "widget": "dream",
+   "listen": "picks:s-needles",
+   "fade": 3,
+   "knobs": {
+    "depth": {
+     "base": 0.6,
+     "drive": "+hit",
+     "depth": 0.35
+    },
+    "through": 0.35
+   },
+   "world": "macro photograph of glowing ink smoke blooming in dark water, soft light, depth of field",
+   "track": 17
+  },
+  {
+   "id": "dream-amber",
+   "start": 203.5,
+   "end": 240,
+   "widget": "dream",
+   "listen": "picks:s-blows",
+   "fade": 0.5,
+   "knobs": {
+    "depth": {
+     "base": 0.62,
+     "drive": "+hit",
+     "depth": 0.3
+    },
+    "through": 0.45
+   },
+   "intensity": [
+    {
+     "t": 203.5,
+     "v": 0
+    },
+    {
+     "t": 209.9,
+     "v": 0.25
+    },
+    {
+     "t": 218.9,
+     "v": 0.4
+    },
+    {
+     "t": 219,
+     "v": 1
+    },
+    {
+     "t": 225.3,
+     "v": 1
+    },
+    {
+     "t": 225.6,
+     "v": 0.5
+    },
+    {
+     "t": 229.8,
+     "v": 0.5
+    },
+    {
+     "t": 230,
+     "v": 1
+    },
+    {
+     "t": 235.1,
+     "v": 1
+    },
+    {
+     "t": 235.4,
+     "v": 0.5
+    },
+    {
+     "t": 237.2,
+     "v": 0.5
+    },
+    {
+     "t": 237.35,
+     "v": 0.9
+    },
+    {
+     "t": 240,
+     "v": 0
+    }
+   ],
+   "world": "molten amber flowing and dripping, warm backlight, macro photograph, bokeh",
+   "track": 18
+  },
+  {
+   "id": "dream-frost2",
+   "start": 285.6,
+   "end": 315.4,
+   "widget": "dream",
+   "listen": "picks:c-tread",
+   "fade": 3,
+   "knobs": {
+    "depth": {
+     "base": 0.58,
+     "drive": "+hit",
+     "depth": 0.3
+    },
+    "through": 0.35
+   },
+   "world": "frost crystals and moonlight spreading over dark glass, macro photograph, delicate",
+   "track": 17
+  },
+  {
+   "id": "dream-amber2",
+   "start": 289.3,
+   "end": 313.6,
+   "widget": "dream",
+   "listen": "picks:c-blows",
+   "fade": 0.5,
+   "knobs": {
+    "depth": {
+     "base": 0.62,
+     "drive": "+hit",
+     "depth": 0.3
+    },
+    "through": 0.45
+   },
+   "intensity": [
+    {
+     "t": 289.3,
+     "v": 0,
+     "shape": "ease"
+    },
+    {
+     "t": 294,
+     "v": 0.5
+    },
+    {
+     "t": 303.8,
+     "v": 0.75
+    },
+    {
+     "t": 311,
+     "v": 0.75
+    },
+    {
+     "t": 313.6,
+     "v": 0
+    }
+   ],
+   "world": "molten amber flowing and dripping, warm backlight, macro photograph, bokeh",
+   "track": 18
+  },
+  {
+   "id": "dream-silk2",
+   "start": 351.1,
+   "end": 364,
+   "widget": "dream",
+   "listen": "picks:e-amen",
+   "fade": 0.5,
+   "knobs": {
+    "depth": {
+     "base": 0.45,
+     "drive": "+hit",
+     "depth": 0.15
+    },
+    "drift": {
+     "base": 0.05,
+     "drive": "+loud",
+     "depth": 0.15
+    },
+    "through": 0.2
+   },
+   "intensity": [
+    {
+     "t": 351.1,
+     "v": 0,
+     "shape": "ease"
+    },
+    {
+     "t": 354.4,
+     "v": 1
+    },
+    {
+     "t": 357.6,
+     "v": 0.9
+    },
+    {
+     "t": 363.8,
+     "v": 0
+    }
+   ],
+   "world": "silk ribbons turning into aurora over black water, surreal dream, soft light",
+   "track": 17
   }
  ],
  "picks": {

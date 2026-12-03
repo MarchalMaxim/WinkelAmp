@@ -99,6 +99,7 @@ async function showMode(id: string): Promise<void> {
   const conductor = new Conductor(rt, show, (w) => { const t = rt.tool(w); return t ? toMeta(t, null) : undefined; }, structureTimes(pack.sections));
   const ids = [...new Set(show.clips.map((c) => c.widget))];
   run(rt, conductor, { duration: pack.duration, title: show.title ?? pack.title }, ids);
+  window.renderDream = () => conductor.dreamNow();
 }
 
 const labSong = params.get('labSong'), showId = params.get('show');
