@@ -11,6 +11,10 @@ The dream is a latent that persists between frames: it never restarts, so it doe
 The noise is one fixed field slowly rotated toward a second, so the dream drifts even in a held chord. The world is a
 blend of prompts weighted by the show's dream clips, so one world turns into the next without a cut. Dream.step is the
 whole frame; server.py runs the same step for the studio.
+
+Hold-and-move (--plan --replace, a frame whose hold is above 0): as on the Dream Studio's live screen, the dream paints a
+picture only now and then and the pulse moves it every frame in between (Mover and HoldScreen below, a port of
+src/dream-studio/move.ts, move-logic.ts and screen.ts; test_hold.py checks the two sides agree).
 """
 import argparse, json, math, os, subprocess, sys, time
 
@@ -286,6 +290,269 @@ def stage_mask(w, h, region, feather=0.06):
     return ramp(h, y0, y1)[:, None] * ramp(w, x0, x1)[None, :]
 
 
+# ── Hold-and-move ────────────────────────────────────────────────────────────────────────────────────────────────────────
+# The Dream Studio's live screen when a mood holds (src/dream-studio/screen.ts): the dream paints a picture only now and
+# then, and between repaints the pulse moves it every frame. Ported so an overnight render looks like the live screen:
+# move.ts (the WebGL mover), move-logic.ts (when to repaint) and screen.ts (what a repaint is sent, what an answer does).
+# Every constant keeps its name and says where it lives: tune one side, then the other (test_hold.py compares them).
+
+HIT_JUMP = 0.06                            # move-logic.ts HIT_JUMP: a mean-luma rise between two frames that is a big hit
+MIN_GAP_MS = 500                           # move-logic.ts MIN_GAP_MS: the least gap between two repaints, even for a big hit
+MIN_FADE_MS, MAX_FADE_MS = 150, 1200       # move-logic.ts MIN_FADE_MS, MAX_FADE_MS: the cross-fade to a new picture
+SRC_W, SRC_H = 320, 180                    # move.ts SRC_W, SRC_H: the pulse (the move source) and the trace
+PUSH_AMOUNT = 0.035                        # move.ts PUSH_AMOUNT: picture widths a full push moves per unit of trace slope
+RIPPLE_AMOUNT = 0.012                      # move.ts RIPPLE_AMOUNT: the same for a full ripple
+RIPPLE_FREQ, RIPPLE_SPEED = 60, 14         # move.ts RIPPLE_FREQ, RIPPLE_SPEED: ring spacing, ring speed (radians a second)
+RIPPLE_EDGE = 0.02                         # move.ts RIPPLE_EDGE: below this trace slope the rings fade out
+GRADIENT_TEXELS, GRADIENT_STEPS = 1, 12    # move.ts GRADIENT_TEXELS, GRADIENT_STEPS: the blurred slope of the trace
+CLOAK_FLOOR, CLOAK_LIGHT = 0.06, 1.5       # move.ts CLOAK_FLOOR, CLOAK_LIGHT: the dark of reveal 1, the light of a unit of trace
+FLASH = 0.6                                # move.ts FLASH: how much a lit pulse pixel flashes the picture
+MAX_DT = 0.1                               # move.ts MAX_DT: the longest step the trace decays by
+GROW_FROM = 0.6                            # screen.ts GROW_FROM: the moved picture's strength under the pulse in a repaint
+LUMA_W, LUMA_H = 32, 18                    # screen.ts LUMA_W, LUMA_H: the tiny pulse whose mean luma finds big hits
+MIN_BLEND_MS, MAX_BLEND_MS = 30, 80        # screen-logic.ts MIN_BLEND_MS, MAX_BLEND_MS: the cross-fade between plain answers
+
+
+def should_repaint(now, last_sent_at, hold, has_picture, worlds_key, last_worlds_key, sight, last_sight, reset, hit_jump,
+                   in_flight=False):
+    """move-logic.ts shouldRepaint: whether to ask the dream for a new picture now (times in ms)."""
+    if in_flight:
+        return False
+    if not has_picture or reset or worlds_key != last_worlds_key or sight != last_sight:
+        return True
+    since = now - last_sent_at
+    if since >= hold * 1000:
+        return True
+    return hit_jump > HIT_JUMP and since >= MIN_GAP_MS
+
+
+def worlds_key(worlds):
+    """move-logic.ts worldsKey: the worlds playing by name, weights and order not counted, sorted as JavaScript sorts
+    strings (by UTF-16 code unit)."""
+    return '\n'.join(sorted((str(w[0]) for w in worlds), key=lambda s: s.encode('utf-16-be', 'surrogatepass')))
+
+
+def fade_ms(hold):
+    """move-logic.ts fadeMs: the cross-fade to a new picture, half the hold within limits."""
+    return min(MAX_FADE_MS, max(MIN_FADE_MS, hold * 1000 / 2))
+
+
+def blend_ms(interval):
+    """screen-logic.ts blendMs: the cross-fade between plain answers, about one answer interval within limits."""
+    return min(MAX_BLEND_MS, max(MIN_BLEND_MS, interval))
+
+
+def decay(dt, trace_seconds):
+    """move-logic.ts decay: the per-frame multiplier of a mark that lasts trace_seconds."""
+    return math.exp(-dt / max(1e-3, trace_seconds))
+
+
+def luma(c):
+    """move.ts LUMA, per pixel: 1x3xHxW → 1x1xHxW."""
+    return 0.299 * c[:, 0:1] + 0.587 * c[:, 1:2] + 0.114 * c[:, 2:3]
+
+
+def mean_luma(c):
+    """move-logic.ts meanLuma over a 1x3xHxW picture in 0..1."""
+    return float(luma(c).mean())
+
+
+def hold_knobs(f):
+    """A plan frame's hold-and-move knobs, as Conductor.dreamNow gives them (missing: 0; trace missing: 1)."""
+    def num(k, d):
+        v = f.get(k)
+        return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else d
+    return {'hold': num('hold', 0.0), 'push': num('push', 0.0), 'ripple': num('ripple', 0.0),
+            'reveal': num('reveal', 0.0), 'trace': num('trace', 1.0)}
+
+
+def _sample(tex, grid):
+    """GLSL texture() with LINEAR filtering and CLAMP_TO_EDGE: tex 1xCxHxW (top row first), grid NxhxWx2 in -1..1."""
+    return F.grid_sample(tex, grid, mode='bilinear', padding_mode='border', align_corners=False)
+
+
+def _smoothstep(e0, e1, x):
+    t = ((x - e0) / (e1 - e0)).clamp(0, 1)
+    return t * t * (3 - 2 * t)
+
+
+class Mover:
+    """move.ts's createMover in torch on the GPU, its picture at w x h (the dream's working size), its trace and pulse at
+    SRC_W x SRC_H as there. Pictures are 1x3xhxw floats in 0..1, top row first: the shaders' texture space, where v runs
+    down the picture, so their offsets carry over sign for sign."""
+
+    def __init__(self, w, h):
+        self.w, self.h = w, h
+        ys = (torch.arange(h, device=DEV, dtype=torch.float32) + 0.5) / h
+        xs = (torch.arange(w, device=DEV, dtype=torch.float32) + 0.5) / w
+        vv, uu = torch.meshgrid(ys, xs, indexing='ij')
+        self.uv = torch.stack([uu, vv])[None]   # 1x2xhxw: each output pixel's centre, as MAIN_FRAG's vUv
+        # MAIN_FRAG's gradient taps, in grid units (2 per texture width): +x, -x, +y, -y, k texel steps away
+        self.taps = [torch.tensor([[2 * d / SRC_W, 0.0], [-2 * d / SRC_W, 0.0], [0.0, 2 * d / SRC_H], [0.0, -2 * d / SRC_H]],
+                                  device=DEV).view(4, 1, 1, 2)
+                     for d in (k * GRADIENT_TEXELS for k in range(1, GRADIENT_STEPS + 1))]
+        self.reset()
+
+    def reset(self):
+        """move.ts reset: the pictures and the trace forgotten, black."""
+        self.prev = torch.zeros(1, 3, self.h, self.w, device=DEV)
+        self.cur = self.prev
+        self.trace = torch.zeros(1, 2, SRC_H, SRC_W, device=DEV)   # r: the trace, g: the held peak (TRACE_FRAG)
+        self.pulse = torch.zeros(1, 3, SRC_H, SRC_W, device=DEV)
+
+    def set_picture(self, pic, fade):
+        """move.ts setPicture: what is on screen (the previous picture `fade` of the way to the current one, FREEZE_FRAG)
+        becomes the previous, and pic the current."""
+        f = min(1.0, max(0.0, fade))
+        self.prev = self.prev * (1 - f) + self.cur * f
+        self.cur = pic
+
+    def render(self, pulse, fade, push, ripple, reveal, trace, dt, time):
+        """move.ts render: pulse (1x3xSRC_HxSRC_W in 0..1) marks the trace (TRACE_FRAG), then the picture pass (MAIN_FRAG).
+        → (bare, shown): the moved picture without the cloak and the flash (what a repaint grows from, move.ts bare) and
+        with them (what is on screen), each 1x3xhxw in 0..1."""
+        self.pulse = pulse
+        k = decay(min(MAX_DT, max(0.0, dt)), trace)
+        old, p = self.trace[:, 0:1] * k, luma(pulse)
+        lit = p >= old
+        self.trace = torch.cat([torch.where(lit, p, old), torch.where(lit, p, self.trace[:, 1:2])], 1)
+
+        grid = (self.uv * 2 - 1).permute(0, 2, 3, 1)   # 1xhxwx2
+        tr4 = self.trace[:, 0:1].expand(4, 1, SRC_H, SRC_W)
+        g = torch.zeros_like(self.uv)
+        for tap in self.taps:
+            s = _sample(tr4, grid + tap)
+            g = g + torch.cat([s[0:1] - s[1:2], s[2:3] - s[3:4]], 1)
+        g = g * (0.5 / GRADIENT_STEPS)
+        # sampling toward the hit moves the picture away from it: a bulge
+        uv2 = self.uv + push * PUSH_AMOUNT * g
+        tp = _sample(self.trace, grid)
+        lg = g.norm(dim=1, keepdim=True)
+        n = g / lg.clamp(min=1e-3) * _smoothstep(0.0, RIPPLE_EDGE, lg)
+        uv2 = uv2 + ripple * RIPPLE_AMOUNT * n * torch.sin(RIPPLE_FREQ * tp[:, 1:2] + RIPPLE_SPEED * (time % 1000)) * tp[:, 0:1]
+        # mix(prev(uv2), cur(uv2), fade): both pictures are this size, so mixing first samples the same
+        f = min(1.0, max(0.0, fade))
+        col = _sample(self.prev * (1 - f) + self.cur * f, (uv2 * 2 - 1).permute(0, 2, 3, 1))
+        shown = col * (1 + (CLOAK_FLOOR + CLOAK_LIGHT * tp[:, 0:1] - 1) * reveal)
+        shown = shown * (1 + FLASH * luma(_sample(pulse, grid)) * max(push, ripple))
+        return col.clamp(0, 1), shown.clamp(0, 1)
+
+
+class HoldScreen:
+    """screen.ts's tick for the frames of a mood that holds, one call per video frame. The sidecar is the Dream, stepped as
+    server.py steps it (dt from the clock between steps, 1/30 after a reset), and it answers on the frame it is asked:
+    offline nothing is in flight. Frames that do not hold are dreamt by the caller (the old path), which tells this screen
+    with answered(), as the live screen sees those answers too."""
+
+    def __init__(self, dream, fps):
+        self.d, self.fps = dream, fps
+        self.mover = Mover(dream.w, dream.h)
+        self.holding, self.hold_s, self.has, self.prev_luma, self.repaints = False, 0.0, False, -1.0, 0
+        self.pending_reset, self.last_sight = True, False   # a new connection: its first answer starts the dream again
+        self.sent_at, self.sent_worlds, self.sent_sight = -math.inf, '', False   # sent_at, cur_at, step_at: frames
+        self.prev_pic = self.cur_pic = None   # the last two answers, as the dream gave them (1x3xhxw, -1..1)
+        self.cur_at, self.blend = 0, 80.0
+        self.step_at = None   # server.py's clock: the frame of the last step
+
+    def ms(self, frames):
+        """Frames as ms. Times are kept in frames and only their differences made ms, so a hold of whole frames lands on
+        its frame (3333.33 ms after 6333.33 ms is a hair under 3000)."""
+        return frames * 1000.0 / self.fps
+
+    def shown_fade(self, i):
+        return min(1.0, self.ms(i - self.cur_at) / self.blend) if self.cur_pic is not None else 0.0
+
+    @staticmethod
+    def pic(img):
+        return (img.float().clamp(-1, 1) + 1) / 2
+
+    def drop(self):
+        self.prev_pic = self.cur_pic = None
+        if self.has:
+            self.mover.reset()
+            self.has = False
+
+    def seed(self):
+        """Going into hold: start from the last answers, so the screen never blanks; the trace starts clean."""
+        self.mover.reset()
+        if self.prev_pic is not None:
+            self.mover.set_picture(self.pic(self.prev_pic), 1)
+        if self.cur_pic is not None:
+            self.mover.set_picture(self.pic(self.cur_pic), 1)
+        self.has = self.cur_pic is not None
+
+    def frame(self, i, f, src):
+        """Frame i: f its DreamFrame (or None), src the pulse picture (the master's frame, or the sight's for a sight frame),
+        uint8 HxWx3. → the picture on screen (1x3xhxw in 0..1) while the mood holds, else None: the caller dreams it."""
+        was = self.holding
+        knobs = hold_knobs(f) if f is not None else None
+        self.holding = knobs is not None and knobs['hold'] > 0
+        if self.holding:
+            self.hold_s = knobs['hold']
+        if self.holding and not was:
+            self.seed()
+        elif was and not self.holding:
+            self.mover.reset()
+            self.has = False
+        if self.holding != was:
+            self.prev_luma = -1.0
+        shown = bare = x = None
+        hit = 0.0
+        if self.holding:
+            # the pulse, small: it moves the picture every frame, and its brightness says whether a hit just landed
+            x = torch.from_numpy(src).to(DEV).permute(2, 0, 1)[None].float() / 255
+            pulse = F.interpolate(x, size=(SRC_H, SRC_W), mode='area')
+            lum = mean_luma(F.interpolate(pulse, size=(LUMA_H, LUMA_W), mode='area'))
+            hit = 0.0 if self.prev_luma < 0 else lum - self.prev_luma
+            self.prev_luma = lum
+            bare, shown = self.mover.render(pulse, self.shown_fade(i), knobs['push'], knobs['ripple'], knobs['reveal'],
+                                            knobs['trace'], 1 / self.fps, float(f.get('t') or 0))
+        if f is None:
+            self.drop()
+        elif f.get('reset') or bool(f.get('sight')) != self.last_sight:   # a new input picture: the dream starts again
+            self.pending_reset = True
+        self.last_sight = f is not None and bool(f.get('sight'))
+        if self.holding and should_repaint(self.ms(i - self.sent_at), 0.0, knobs['hold'], self.has, worlds_key(f.get('worlds') or []),
+                                           self.sent_worlds, bool(f.get('sight')), self.sent_sight, self.pending_reset, hit):
+            self.repaint(i, f, x, bare)
+        return shown
+
+    def sent(self, i, f):
+        """What screen.ts's send() notes, whatever the mode."""
+        self.sent_worlds, self.sent_sight, self.sent_at = worlds_key(f.get('worlds') or []), bool(f.get('sight')), i
+        self.pending_reset = False
+        self.step_at = i
+
+    def answered(self, i, f, img):
+        """A frame that did not hold was dreamt (img, the dream's answer): noted as the live screen notes a plain answer."""
+        self.sent(i, f)
+        self.blend = blend_ms(self.ms(i - self.cur_at)) if self.cur_pic is not None else blend_ms(0)
+        self.prev_pic, self.cur_pic, self.cur_at = self.cur_pic, img, i
+
+    def repaint(self, i, f, x, bare):
+        """screen.ts send() in hold mode, server.py's step and the answer: the moved picture without its cloak and flash,
+        dimmed, with the pulse lightened over it, is dreamt over, and the new picture fades in from what is on screen."""
+        h, w = self.mover.h, self.mover.w
+        comp = GROW_FROM * bare if self.has else torch.zeros(1, 3, h, w, device=DEV)
+        comp = torch.maximum(comp, F.interpolate(x, size=(h, w), mode='area'))
+        reset, step_at = self.pending_reset, self.step_at
+        self.sent(i, f)
+        if reset or step_at is None:
+            self.d.reset()
+            dt = 1 / 30
+        else:
+            dt = (i - step_at) / self.fps
+        frame = (comp.clamp(0, 1) * 255 + 0.5).byte()[0].permute(1, 2, 0).contiguous().cpu().numpy()
+        img = self.d.step(frame, worlds_of(f), dt, **feel_of(f))
+        # the answer: what is on screen, a fade cut short included, becomes the picture this one fades from
+        fade = self.shown_fade(i)
+        self.prev_pic, self.cur_pic = self.cur_pic, img
+        self.blend, self.has = fade_ms(self.hold_s), True
+        self.mover.set_picture(self.pic(img), fade)
+        self.cur_at = i
+        self.repaints += 1
+
+
 def probe_master(path):
     out = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height,r_frame_rate',
                           '-of', 'csv=p=0', path], stdout=subprocess.PIPE, check=True, text=True).stdout.strip().split(',')
@@ -319,6 +586,9 @@ def plan_main(a):
                             '-color_trc', 'bt709', '-color_range', 'tv', '-c:a', 'copy', '-shortest', '-movflags', '+faststart', a.out],
                            stdin=subprocess.PIPE)
     size, n, prev_null, prev_sight, t0, dreamt = mw * mh * 3, len(plan), True, False, time.perf_counter(), 0
+    # Hold-and-move is the Dream Studio's (its screen is --replace's); the studio's own dream ignores hold, as its page does.
+    screen = HoldScreen(d, fps) if a.replace else None
+    held = 0
     for i, f in enumerate(plan):
         b = dec.stdout.read(size)
         if len(b) < size:
@@ -331,16 +601,23 @@ def plan_main(a):
             if len(sb) < size:
                 raise SystemExit(f'the sight video has {i} frames, the master more')
             sight = np.frombuffer(sb, np.uint8).reshape(mh, mw, 3)
+        glow = f is not None and bool(f.get('sight'))
+        if glow and sight is None:
+            raise SystemExit('the plan has sight frames: pass --sight <video>')
+        shown = screen.frame(i, f, sight if glow else frame) if screen else None   # a picture while a mood holds
         if f is None:
             out = np.zeros_like(frame) if a.replace else frame
         else:
-            glow = bool(f.get('sight'))
-            if glow and sight is None:
-                raise SystemExit('the plan has sight frames: pass --sight <video>')
-            if f.get('reset') or prev_null or glow != prev_sight:   # a new input picture: the dream starts again
-                d.reset()
-            img = d.step(sight if glow else frame, worlds_of(f), 1 / fps, **feel_of(f))
-            layer = (F.interpolate(img.float(), size=(mh, mw), mode='bicubic', align_corners=False).clamp(-1, 1) + 1) / 2
+            if shown is None:
+                if f.get('reset') or prev_null or glow != prev_sight:   # a new input picture: the dream starts again
+                    d.reset()
+                img = d.step(sight if glow else frame, worlds_of(f), 1 / fps, **feel_of(f))
+                if screen:
+                    screen.answered(i, f, img)
+                layer = (F.interpolate(img.float(), size=(mh, mw), mode='bicubic', align_corners=False).clamp(-1, 1) + 1) / 2
+            else:   # the held picture as the pulse moved it this frame
+                layer = F.interpolate(shown, size=(mh, mw), mode='bicubic', align_corners=False).clamp(0, 1)
+                held += 1
             stage = torch.from_numpy(frame).to(DEV).permute(2, 0, 1)[None].float() / 255
             under = torch.zeros_like(stage) if a.replace else stage
             t = min(1.0, max(0.0, float(f.get('through') or 0)))
@@ -361,7 +638,8 @@ def plan_main(a):
         enc.stdin.write(out.tobytes())
         if (i + 1) % 300 == 0 or i + 1 == n:
             rate = (i + 1) / (time.perf_counter() - t0)
-            print(f'dream frame {i + 1}/{n}  {rate:.1f} fps  ETA {(n - i - 1) / rate:.0f} s  ({dreamt} dreamt)', flush=True)
+            more = f', {held} held, {screen.repaints} painted' if held else ''
+            print(f'dream frame {i + 1}/{n}  {rate:.1f} fps  ETA {(n - i - 1) / rate:.0f} s  ({dreamt} dreamt{more})', flush=True)
     enc.stdin.close()
     dec.stdout.close()
     if enc.wait() != 0:
@@ -370,7 +648,8 @@ def plan_main(a):
     if sight_dec:
         sight_dec.stdout.close()
         sight_dec.wait()
-    print(f'dream done: {a.out}  {n} frames, {dreamt} dreamt, {n / (time.perf_counter() - t0):.1f} fps', flush=True)
+    more = f' ({held} held, {screen.repaints} painted)' if held else ''
+    print(f'dream done: {a.out}  {n} frames, {dreamt} dreamt{more}, {n / (time.perf_counter() - t0):.1f} fps', flush=True)
 
 
 def main():

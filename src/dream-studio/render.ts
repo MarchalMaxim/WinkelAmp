@@ -28,7 +28,7 @@ export function mountRenderButton(d: RenderDeps): void {
       <p class="menu-title">Render overnight</p>
       <p class="dim small">The dream, frame by frame, with the song's sound:<br><code data-command style="white-space:normal;overflow-wrap:anywhere"></code></p>
       <p class="dim small">SDXL-Turbo, about an hour or more. Live dreaming shares the GPU: stop <code>npm run dream</code> first.</p>
-      <p class="dim small">Hold-and-move is live only for now: the overnight render repaints every frame.</p>
+      <p class="dim small">A mood that holds is painted now and then and moved by the pulse in between, as on this screen.</p>
       <section class="hd" hidden style="display:grid;grid-template-columns:minmax(0,1fr);gap:8px">
         <button type="button" class="primary rec-go" data-go="song">Render the whole song</button>
         <button type="button" class="rec-go" data-go="here">From the playhead</button>
