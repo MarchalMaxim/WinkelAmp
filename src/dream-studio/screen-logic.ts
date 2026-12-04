@@ -27,3 +27,10 @@ export function isTypingTarget(el: { tagName?: string; type?: string; isContentE
   if (el.isContentEditable || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') return true;
   return el.tagName === 'INPUT' && !['range', 'checkbox', 'radio', 'button'].includes(el.type ?? '');
 }
+
+/** The status line while a picture holds: the first words of the world, the hold, and how long ago it was repainted. */
+export function holdStatus(o: { world: string | null; hold: number; agoSeconds: number; webgl: boolean }): string {
+  const w = o.world?.trim().split(/\s+/).filter(Boolean).slice(0, 4).join(' ') || 'resting';
+  const tail = o.webgl ? '' : ' · no WebGL: no movement';
+  return `dream · ${w} · holds ${+o.hold.toFixed(1)}s · repainted ${Math.round(o.agoSeconds)} s ago${tail}${PEEKS}`;
+}

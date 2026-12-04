@@ -101,6 +101,20 @@ describe('Conductor.dreamNow', () => {
     expect(h.drift).toBeGreaterThan(q.drift);
     expect(quiet.dreamNow()!.reset).toBe(false);
   });
+  it('the hold-and-move fields come through, and are 0 (trace: its default) for a clip without them', () => {
+    const meta: WidgetMeta = { ...META, params: [...META.params, P('hold', 0, 8, 0), P('push', 0, 1, 0), P('ripple', 0, 1, 0), P('reveal', 0, 1, 0), P('trace', 0.1, 4, 1)] };
+    const mk = (s: Show) => new Conductor(runtime(feat({})), s, () => meta);
+    const old = mk(show(dream('a', 0, 20, 0, INK)));
+    old.reset(5);
+    expect(old.dreamNow()).toMatchObject({ hold: 0, push: 0, ripple: 0, reveal: 0, trace: 1 });
+    const c = mk(show(dream('a', 0, 20, 0, INK, { knobs: { hold: 3, push: 0.5, ripple: 0.2, reveal: 0.3, trace: 1.5 } })));
+    c.reset(5);
+    expect(c.dreamNow()).toMatchObject({ hold: 3, push: 0.5, ripple: 0.2, reveal: 0.3, trace: 1.5 });
+    // a META from before the knobs existed: all 0
+    const bare = make(show(dream('a', 0, 20, 0, INK)), feat({}));
+    bare.reset(5);
+    expect(bare.dreamNow()).toMatchObject({ hold: 0, push: 0, ripple: 0, reveal: 0, trace: 0 });
+  });
   it('a stitch of two clips does not dip, and its knobs glide from one clip to the other', () => {
     const s = show(dream('a', 0, 10, 0, INK, { fade: 2, knobs: { through: 0 } }), dream('b', 8, 18, 1, AMBER, { fade: 2, knobs: { through: 1 } }));
     const c = make(s, feat({}));

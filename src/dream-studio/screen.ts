@@ -5,14 +5,21 @@
  * The wire protocol is src/studio/ui/dream.ts's (u32 head length | JSON DreamFrame | JPEG), copied so that file stays as it is.
  * A mood tied to some pulse clips (its `sees`) sends the sight picture, only those clips on black, instead of the stage;
  * the dream is still shown alone over black: no lighten glow, no stage under it.
+ * Hold-and-move (a mood's `hold` above 0): the dream paints a picture only now and then and the pulse moves it every animation
+ * frame (move.ts); a repaint grows from the picture on screen with the pulse's new hits lightened over it.
  */
 import { DREAM } from '../studio/show/show';
 import type { DreamFrame } from '../studio/show/dream';
 import type { Conductor } from '../studio/show/conductor';
 import { regionUi } from '../studio/ui/region-overlay';
-import { blendMs, screenMode, screenStatus, type ScreenMode } from './screen-logic';
+import { blendMs, holdStatus, screenMode, screenStatus, type ScreenMode } from './screen-logic';
+import { fadeMs, meanLuma, shouldRepaint, worldsKey } from './move-logic';
+import { createMover, SRC_H, SRC_W, type Mover } from './move';
 
 const SEND_W = 640, SEND_H = 360, RETRY_MS = 3000, FEATHER = 0.06;
+/** a repaint is sent over the picture on screen at this strength, with the pulse lightened on top */
+const GROW_FROM = 0.6;
+const LUMA_W = 32, LUMA_H = 18;
 
 export interface ScreenDeps {
   stage: HTMLElement;
@@ -24,7 +31,7 @@ export interface ScreenDeps {
 
 export interface Screen {
   peek(on?: boolean): void;
-  state(): { peek: boolean; mode: ScreenMode; status: string; connected: boolean };
+  state(): { peek: boolean; mode: ScreenMode; status: string; connected: boolean; holding: boolean; repaints: number };
 }
 
 const hasMood = (c: Conductor): boolean => c.current.clips.some((x) => x.widget === DREAM && !!x.world?.trim());
@@ -45,12 +52,37 @@ export function mountScreen(port: number, d: ScreenDeps): Screen {
   const layer = document.createElement('canvas'), lctx = layer.getContext('2d')!;
   const mask = document.createElement('canvas'), mctx = mask.getContext('2d')!;
 
+  // Hold-and-move: the move source (the pulse, small), its tiny luma readback, and with no WebGL the picture on screen
+  // (still) and the one it fades from (base: what was on screen when the current picture came).
+  const msrc = document.createElement('canvas'); msrc.width = SRC_W; msrc.height = SRC_H;
+  const msctx = msrc.getContext('2d')!;
+  const tiny = document.createElement('canvas'); tiny.width = LUMA_W; tiny.height = LUMA_H;
+  const tctx = tiny.getContext('2d', { willReadFrequently: true })!;
+  const still = document.createElement('canvas'); still.width = SEND_W; still.height = SEND_H;
+  const stctx = still.getContext('2d')!;
+  const base = document.createElement('canvas'); base.width = SEND_W; base.height = SEND_H;
+  const bctx = base.getContext('2d')!;
+  let mover: Mover | null = null, moverTried = false, moverHas = false, decoding = false;
+  let holding = false, holdSeconds = 0, repaints = 0, prevLuma = -1, sentWorlds = '', sentSight = false, lastTick = performance.now();
+
   let ws: WebSocket | null = null, trying: WebSocket | null = null, inFlight = false, retryAt = 0, sentAt = 0;
   let pendingReset = true, lastSight = false, warmed = '', maskKey = '', peeking = false, mode: ScreenMode = 'black', text = '';
   let cur: ImageBitmap | null = null, prev: ImageBitmap | null = null, curAt = 0, blend = 80;
   let ms = 0, fps = 0, got = 0, since = performance.now();
   const connected = () => ws?.readyState === WebSocket.OPEN;
-  const drop = () => { cur?.close(); prev?.close(); cur = prev = null; };
+  const drop = () => {
+    cur?.close(); prev?.close(); cur = prev = null;
+    if (moverHas) { mover?.reset(); moverHas = false; bctx.clearRect(0, 0, SEND_W, SEND_H); }
+  };
+  /** Going into hold mode, or a new mover: start from the last answers already here, so the screen never blanks; the trace starts clean. */
+  const seed = () => {
+    mover?.reset();
+    if (prev) mover?.setPicture(prev, 1);
+    if (cur) mover?.setPicture(cur, 1);
+    bctx.clearRect(0, 0, SEND_W, SEND_H);
+    if (prev) bctx.drawImage(prev, 0, 0, SEND_W, SEND_H);
+    moverHas = !!cur;
+  };
 
   const close = () => {
     for (const s of [ws, trying]) { try { s?.close(); } catch { /* gone */ } }
@@ -70,20 +102,39 @@ export function mountScreen(port: number, d: ScreenDeps): Screen {
         if (s !== ws) return;
         inFlight = false;
         if (!(e.data instanceof ArrayBuffer) || !e.data.byteLength) return;
-        ms = performance.now() - sentAt; got++;
+        ms = performance.now() - sentAt; got++; repaints++;
+        decoding = true;   // an answer is here: hold mode does not ask again while it decodes
         createImageBitmap(new Blob([e.data], { type: 'image/jpeg' })).then((b) => {
-          const now = performance.now();
+          decoding = false;
+          const now = performance.now(), shown = cur ? Math.min(1, (now - curAt) / blend) : 0;
           prev?.close(); prev = cur; cur = b;
-          blend = prev ? blendMs(now - curAt) : blendMs(0);
+          if (holding) {
+            // What is on screen, a fade cut short included, becomes the picture this one fades from: no jump.
+            blend = fadeMs(holdSeconds); moverHas = true;
+            if (mover) mover.setPicture(b, shown);
+            else { bctx.clearRect(0, 0, SEND_W, SEND_H); bctx.drawImage(still, 0, 0); }
+          } else blend = prev ? blendMs(now - curAt) : blendMs(0);
           curAt = now;
-        }, () => { /* a bad frame is skipped */ });
+        }, () => { decoding = false; /* a bad frame is skipped */ });
       };
     } catch { /* retried */ }
   };
 
   const send = (f: DreamFrame) => {
-    const sock = ws;
-    sctx.drawImage((f.sight && conductor.sightCanvas()) || canvas, 0, 0, SEND_W, SEND_H);   // a tied mood dreams from the seen clips alone
+    const sock = ws, pulse = (f.sight && conductor.sightCanvas()) || canvas;   // a tied mood dreams from the seen clips alone
+    if (holding) {
+      // The picture on screen, dimmed, with the pulse lightened over it: the new picture grows from the marked one.
+      sctx.globalCompositeOperation = 'source-over'; sctx.globalAlpha = 1; sctx.fillStyle = '#000'; sctx.fillRect(0, 0, SEND_W, SEND_H);
+      // The moved picture without its cloak and flash: the cloak only hides it, the new picture grows from all of it.
+      if (moverHas) {
+        sctx.globalAlpha = GROW_FROM;
+        if (mover) mover.bare((c) => sctx.drawImage(c, 0, 0, SEND_W, SEND_H)); else sctx.drawImage(still, 0, 0, SEND_W, SEND_H);
+        sctx.globalAlpha = 1;
+      }
+      sctx.globalCompositeOperation = 'lighten'; sctx.drawImage(pulse, 0, 0, SEND_W, SEND_H);
+      sctx.globalCompositeOperation = 'source-over';
+    } else sctx.drawImage(pulse, 0, 0, SEND_W, SEND_H);
+    sentWorlds = worldsKey(f.worlds); sentSight = !!f.sight;   // also before hold mode, so going into it does not repaint at once
     inFlight = true; sentAt = performance.now();
     small.toBlob((blob) => {
       if (!blob || sock !== ws || !connected()) { if (sock === ws) inFlight = false; return; }
@@ -103,10 +154,13 @@ export function mountScreen(port: number, d: ScreenDeps): Screen {
   const drawDream = (f: DreamFrame, w: number, h: number) => {
     lctx.globalCompositeOperation = 'source-over'; lctx.globalAlpha = 1;
     lctx.clearRect(0, 0, w, h);
-    if (prev) lctx.drawImage(prev, 0, 0, w, h);
-    lctx.globalAlpha = prev ? Math.min(1, (performance.now() - curAt) / blend) : 1;
-    if (cur) lctx.drawImage(cur, 0, 0, w, h);
-    lctx.globalAlpha = 1;
+    if (holding) lctx.drawImage(mover?.canvas ?? still, 0, 0, w, h);
+    else {
+      if (prev) lctx.drawImage(prev, 0, 0, w, h);
+      lctx.globalAlpha = prev ? Math.min(1, (performance.now() - curAt) / blend) : 1;
+      if (cur) lctx.drawImage(cur, 0, 0, w, h);
+      lctx.globalAlpha = 1;
+    }
     if (f.region) {
       const key = `${w}x${h}${f.region.join(',')}`;
       if (key !== maskKey) {
@@ -133,6 +187,34 @@ export function mountScreen(port: number, d: ScreenDeps): Screen {
       const now = performance.now(), mood = hasMood(conductor);
       if (now - since >= 1000) { fps = got * 1000 / (now - since); got = 0; since = now; }
       const f = mood ? conductor.dreamNow() : null;   // every frame, so a run's start is never missed
+      const wasHolding = holding;
+      holding = !!f && f.hold > 0;
+      if (holding) holdSeconds = f!.hold;
+      // The browser keeps only so many contexts: a mover whose context it took is made again, and seeded, on a hold frame.
+      if (mover?.lost) { mover = null; moverTried = false; }
+      let fresh = false;
+      if (holding && !moverTried) { moverTried = true; mover = createMover(); fresh = true; }
+      if (holding && (!wasHolding || fresh)) seed();
+      else if (!holding && wasHolding) { mover?.reset(); moverHas = false; }
+      if (holding !== wasHolding) { stctx.clearRect(0, 0, SEND_W, SEND_H); prevLuma = -1; }
+      let hitJump = 0;
+      if (holding) {
+        // The pulse, small: it moves the picture every frame, and its brightness says whether a hit just landed.
+        msctx.drawImage((f!.sight && conductor.sightCanvas()) || canvas, 0, 0, SRC_W, SRC_H);
+        tctx.drawImage(msrc, 0, 0, LUMA_W, LUMA_H);
+        const luma = meanLuma(tctx.getImageData(0, 0, LUMA_W, LUMA_H).data);
+        hitJump = prevLuma < 0 ? 0 : luma - prevLuma; prevLuma = luma;
+        const fade = cur ? Math.min(1, (now - curAt) / blend) : 0;
+        if (mover) mover.render(msrc, { fade, push: f!.push, ripple: f!.ripple, reveal: f!.reveal, trace: f!.trace, dt: (now - lastTick) / 1000, time: now / 1000 });
+        else {
+          stctx.globalAlpha = 1; stctx.clearRect(0, 0, SEND_W, SEND_H);
+          stctx.drawImage(base, 0, 0);
+          stctx.globalAlpha = fade;
+          if (cur) stctx.drawImage(cur, 0, 0, SEND_W, SEND_H);
+          stctx.globalAlpha = 1;
+        }
+      }
+      lastTick = now;
       if (!mood) { if (ws || trying) close(); drop(); }
       else {
         if (f?.reset || (f && !!f.sight !== lastSight)) pendingReset = true;   // a new input picture: the dream starts again, as in dream.py
@@ -145,12 +227,17 @@ export function mountScreen(port: number, d: ScreenDeps): Screen {
         if (!f) drop();
         else if (connected()) {
           if (inFlight && now - sentAt > 3000) inFlight = false;   // a sidecar that never answered must not stall the dream
-          if (!inFlight) send(f);
+          if (holding) {
+            const again = shouldRepaint({ now, lastSentAt: sentAt, hold: f.hold, hasPicture: moverHas, worldsKey: worldsKey(f.worlds), lastWorldsKey: sentWorlds,
+              sight: !!f.sight, lastSight: sentSight, reset: pendingReset, hitJump, inFlight: inFlight || decoding });
+            if (again) send(f);
+          } else if (!inFlight) send(f);
         }
       }
       mode = screenMode({ peek: peeking, connected: connected(), framed: !!cur, dreaming: !!f });
       const first = f?.worlds.slice().sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
-      text = screenStatus({ peek: peeking, hasMood: mood, connected: connected(), dreaming: !!f, world: first, fps: Math.round(fps), ms: Math.round(ms) });
+      text = holding && mode === 'dream' ? holdStatus({ world: first, hold: holdSeconds, agoSeconds: (now - curAt) / 1000, webgl: !!mover })
+        : screenStatus({ peek: peeking, hasMood: mood, connected: connected(), dreaming: !!f, world: first, fps: Math.round(fps), ms: Math.round(ms) });
       status.textContent = text;
       canvas.style.visibility = mode === 'pulse' ? 'visible' : 'hidden';
       if (mode === 'pulse') { view.style.display = 'none'; return; }
@@ -166,5 +253,5 @@ export function mountScreen(port: number, d: ScreenDeps): Screen {
   d.peekButton.addEventListener('click', () => peek());
   d.audio.addEventListener('seeked', () => { pendingReset = true; drop(); });
   requestAnimationFrame(tick);
-  return { peek, state: () => ({ peek: peeking, mode, status: text, connected: connected() }) };
+  return { peek, state: () => ({ peek: peeking, mode, status: text, connected: connected(), holding, repaints }) };
 }

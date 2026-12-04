@@ -52,6 +52,16 @@ export interface DreamFrame {
   region: Rect | null;
   /** the dream's input is the sight picture (only the seen clips' drawing, on black) and its output a glow laid over the stage */
   sight: boolean;
+  /** hold-and-move (the dream studio's screen only; the sidecar ignores these): seconds a painted picture holds, 0 = a new one every frame */
+  hold: number;
+  /** how hard hits push the held picture away, 0..1 */
+  push: number;
+  /** how much hits ripple the held picture, 0..1 */
+  ripple: number;
+  /** how dark the held picture stays except where hits light it, 0..1 */
+  reveal: number;
+  /** seconds a hit's mark lasts */
+  trace: number;
 }
 
 /** The dream at t, or null with no dream clip playing. curve: WaLayers.automationAt, the intensity lane. A clip with no world

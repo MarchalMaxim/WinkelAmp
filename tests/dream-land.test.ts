@@ -21,8 +21,20 @@ describe('the land knob', () => {
   });
 
   it('a DreamFrame carries rate_new', () => {
-    const f: DreamFrame = { t: 0, worlds: [], mix: 1, strength: 0.5, keep: 0.3, rate: 0.4, drift: 0.1, rate_new: 0.5, through: 0, reset: false, region: null, sight: false };
+    const f: DreamFrame = { t: 0, worlds: [], mix: 1, strength: 0.5, keep: 0.3, rate: 0.4, drift: 0.1, rate_new: 0.5, through: 0, reset: false, region: null, sight: false, hold: 0, push: 0, ripple: 0, reveal: 0, trace: 1 };
     expect(f.rate_new).toBe(0.5);
+  });
+
+  it('the dream widget has the hold-and-move knobs, inert by default', async () => {
+    const cat = await loadCatalogue();
+    const p = cat.widgets.get('dream')!.params;
+    const at = (k: string) => { const q = p.find((x) => x.key === k)!; return [q.min, q.max, q.value]; };
+    expect(at('hold')).toEqual([0, 8, 0]);
+    for (const k of ['push', 'ripple', 'reveal']) expect(at(k)).toEqual([0, 1, 0]);
+    expect(at('trace')).toEqual([0.1, 4, 1]);
+    const keys = p.map((x) => x.key);
+    expect(keys.indexOf('land')).toBeLessThan(keys.indexOf('hold'));
+    expect(keys.indexOf('trace')).toBeLessThan(keys.indexOf('presence'));
   });
 
   it('the dreamt sigh shows still validate with no errors', async () => {
