@@ -27,6 +27,8 @@ import { mountWidgetPicker, newPickerState } from './widget-picker';
 export interface PopupDeps {
   player: Player; pack: SongPack;
   catalogue: Map<string, CatalogueEntry>; order: string[];
+  /** Opt-in (the dream app): the widget chosen first, and the chooser's own groups. Absent = the verdict groups. */
+  firstChoice?: string; groups?: string[]; groupOf?: (m: WidgetMeta) => number;
   lib: { sources: Record<string, string>; harness: LabHarness; layers: WaLayers };
   meta(widget: string): WidgetMeta | undefined;
   instruments: readonly Instrument[];
@@ -316,14 +318,14 @@ export class PickerPopup {
   }
 
   open(o: PopupOpen): void {
-    const { player, pack, lib, meta, catalogue, order } = this.d;
+    const { player, pack, lib, meta, order } = this.d;
     this.opened = o;
     this.picks = new Set(o.on);
     this.intensities = new Map();
     this.knobValues = o.resume !== undefined ? this.tried : new Map();
     this.laneKey = INTENSITY;
     this.mode = 'pick';
-    this.widget = o.resume ?? o.edit?.widget ?? (catalogue.has(FIRST_CHOICE) ? FIRST_CHOICE : order[0]);
+    this.widget = o.resume ?? o.edit?.widget ?? (order.includes(this.d.firstChoice ?? FIRST_CHOICE) ? (this.d.firstChoice ?? FIRST_CHOICE) : order[0]);
     const own = new Map<number, NoteValues>();
     for (const [id, vals] of o.values ?? []) {
       const { [INTENSITY]: a, ...knobs } = vals;
@@ -543,7 +545,7 @@ export class PickerPopup {
 
   /** Ctrl+P: the same choice as the chooser, by typing. */
   choose(palette: WidgetPalette): void {
-    const metas = this.metas().map((m, k) => ({ m, k })).sort((a, b) => groupOf(a.m) - groupOf(b.m) || a.k - b.k).map((x) => x.m);
+    const metas = this.metas().map((m, k) => ({ m, k })).sort((a, b) => (this.d.groupOf ?? groupOf)(a.m) - (this.d.groupOf ?? groupOf)(b.m) || a.k - b.k).map((x) => x.m);
     palette.open({ title: 'Connect your notes to', metas, verdict: verdictTag, hue: widgetHue, pick: (id) => this.takeWidget(id) });
   }
 
@@ -553,7 +555,7 @@ export class PickerPopup {
     const { pack } = this.d;
     mountWidgetPicker(box, {
       metas: this.metas(), words: labTagWords(), tracks: TRACK_IDS.filter((id) => (pack.tracks?.[id]?.notes.length ?? 0) > 0),
-      here: new Set(), state: this.chooserState, groups: GROUPS, groupOf, verdict: verdictTag, hue: widgetHue,
+      here: new Set(), state: this.chooserState, groups: this.d.groups ?? GROUPS, groupOf: this.d.groupOf ?? groupOf, verdict: verdictTag, hue: widgetHue,
       pick: (id) => this.takeWidget(id),
     });
     box.hidden = false;

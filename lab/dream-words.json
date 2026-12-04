@@ -1,0 +1,270 @@
+{
+ "blocks": {
+  "words": "torn film stock, red static, cracked glass fragments",
+  "by": "claude"
+ },
+ "boogie": {
+  "words": "enamel tiles, lacquered grid, scattered warm lamps in dark haze",
+  "by": "claude"
+ },
+ "brush": {
+  "words": "wet sumi ink, dry bristle trails, rice paper",
+  "by": "claude"
+ },
+ "casket": {
+  "words": "melting black wax, dripping tar, polished obsidian",
+  "by": "claude"
+ },
+ "cells": {
+  "words": "leaded coloured glass, cracked amber, jewel shards",
+  "by": "claude"
+ },
+ "clumsy": {
+  "words": "tumbling painted wood blocks, scuffed enamel, cardboard",
+  "by": "claude"
+ },
+ "comfort": {
+  "words": "soft pigment haze, velvet dusk, layered watercolour stain",
+  "by": "claude"
+ },
+ "contours": {
+  "words": "topographic lines, etched copper, wind-worn sand",
+  "by": "claude"
+ },
+ "crimp": {
+  "words": "frayed wool, crimped wire, rust-red thread",
+  "by": "claude"
+ },
+ "current": {
+  "words": "ink threads in flowing water, indigo and gold dye",
+  "by": "claude"
+ },
+ "cut": {
+  "words": "machined slabs, sugar crystal, sharp ceramic edges",
+  "by": "claude"
+ },
+ "duet": {
+  "words": "two oils in water, thick tar and quick mercury, slick",
+  "by": "claude"
+ },
+ "fields": {
+  "words": "soft stacked colour haze, dusk glow, pastel smoke",
+  "by": "claude"
+ },
+ "fifths": {
+  "words": "taut silver wire, loom thread, gold filament web",
+  "by": "claude"
+ },
+ "film": {
+  "words": "ink-blue silk sail, bone needles, taut canvas",
+  "by": "claude"
+ },
+ "fireworks-snap": {
+  "words": "hot sparks, drifting smoke, bright embers in dark air",
+  "by": "claude"
+ },
+ "fireworks": {
+  "words": "curling smoke petals, glowing ash, bursting embers",
+  "by": "claude"
+ },
+ "fischinger": {
+  "words": "cut coloured glass, bright enamel discs, deep blue lacquer",
+  "by": "claude"
+ },
+ "fist": {
+  "words": "dark teal needles, black glass, bristling thorn field",
+  "by": "claude"
+ },
+ "flee": {
+  "words": "scattered confetti, hot streaks, torn paper shapes",
+  "by": "claude"
+ },
+ "fold": {
+  "words": "mirrored ink blot, symmetrical marble, folded silk",
+  "by": "claude"
+ },
+ "gliss": {
+  "words": "warm haze, rounded gold light, soft glowing mist",
+  "by": "claude"
+ },
+ "gust": {
+  "words": "brass slivers, wind-blown filings, tapered steel blades",
+  "by": "claude"
+ },
+ "halftone": {
+  "words": "grainy overprinted ink dots, grainy paper",
+  "by": "claude"
+ },
+ "hammer": {
+  "words": "struck glowing bars, hot iron lines, ringing brass",
+  "by": "claude"
+ },
+ "handover": {
+  "words": "dark red lacquer, cooling slabs, black ruby",
+  "by": "claude"
+ },
+ "harmonograph": {
+  "words": "looping fine pen trace, silver line on black, ink spirals",
+  "by": "claude"
+ },
+ "harp": {
+  "words": "golden strand in soft aura, glowing thread, warm vapour",
+  "by": "claude"
+ },
+ "horizon": {
+  "words": "grey-blue long exposure sea, still pale sky, quiet mist",
+  "by": "claude"
+ },
+ "ikeda": {
+  "words": "white pixel lines on black, data grid, fine static",
+  "by": "claude"
+ },
+ "interlock": {
+  "words": "crossed steel needles, needle light, black glass",
+  "by": "claude"
+ },
+ "ivory": {
+  "words": "milky ivory, polished white keys, pearl glow",
+  "by": "claude"
+ },
+ "johansson": {
+  "words": "pinpoint lamps in night haze, drifting white sparks, black fog",
+  "by": "claude"
+ },
+ "kandinsky": {
+  "words": "oil paint shapes, black bars, yellow and blue pigment",
+  "by": "claude"
+ },
+ "klee": {
+  "words": "warm glazed tiles, ochre and madder, small cracked tile fragments",
+  "by": "claude"
+ },
+ "kline": {
+  "words": "heavy black tar strokes, bone white plaster, charcoal",
+  "by": "claude"
+ },
+ "kusama": {
+  "words": "glossy enamel dots, lacquered polka field, saturated paint",
+  "by": "claude"
+ },
+ "leidenfrost": {
+  "words": "water beads on a hot plate, rising steam, glowing metal",
+  "by": "claude"
+ },
+ "lenlye": {
+  "words": "scratched celluloid, white scratches on black film, flickering emulsion",
+  "by": "claude"
+ },
+ "lewitt": {
+  "words": "coloured pencil lines, pale plaster wall, graphite web",
+  "by": "claude"
+ },
+ "mandala": {
+  "words": "kaleidoscope glass, radial gilded bloom, jewel light",
+  "by": "claude"
+ },
+ "marbling": {
+  "words": "suminagashi ink rings, floating pigment, still bath",
+  "by": "claude"
+ },
+ "matisse": {
+  "words": "gouache cut paper, algae fronds, flat bright colour",
+  "by": "claude"
+ },
+ "mclaren": {
+  "words": "film strip colour bars, streaming dye, optical soundtrack bands",
+  "by": "claude"
+ },
+ "mica": {
+  "words": "silver mica shards, cold violet glint, frosted splinters",
+  "by": "claude"
+ },
+ "miro": {
+  "words": "stitch work, strong lines, a path",
+  "by": "owner"
+ },
+ "murmuration": {
+  "words": "swirling black ash, windblown soot ribbon, dark smoke",
+  "by": "claude"
+ },
+ "nebula": {
+  "words": "star dust, cosmic gas, glowing orbiting grains",
+  "by": "claude"
+ },
+ "perlin": {
+  "words": "glossy indigo lumps, wet lacquer, deep creases",
+  "by": "claude"
+ },
+ "pixelsort": {
+  "words": "smeared pixel streaks, melting light bands, sorted glitch",
+  "by": "claude"
+ },
+ "pluck": {
+  "words": "taut wire, vibrating string flat, steel corners",
+  "by": "claude"
+ },
+ "pointillism": {
+  "words": "dabbed paint dots, colour wash, sunlit pigment",
+  "by": "claude"
+ },
+ "prickle": {
+  "words": "red thorn, bone tip, black briar shadow",
+  "by": "claude"
+ },
+ "ridges": {
+  "words": "stacked white ridgelines, plotted ink on black, sharp peaks",
+  "by": "claude"
+ },
+ "riley": {
+  "words": "op art stripes, warped black and white waves, optical shimmer",
+  "by": "claude"
+ },
+ "rorschach": {
+  "words": "mirrored ink bleed, wet blot, black paper fold",
+  "by": "claude"
+ },
+ "score": {
+  "words": "graphite dots and lines, ink on paper, drifting beams",
+  "by": "claude"
+ },
+ "scribble": {
+  "words": "graphite loops, chalk loops on slate, pencil on plaster",
+  "by": "claude"
+ },
+ "squares-snap": {
+  "words": "cracking dark red tiles, glowing cracks, ember glass",
+  "by": "claude"
+ },
+ "squares": {
+  "words": "soft blurred red blocks, dusk haze, smoked glass",
+  "by": "claude"
+ },
+ "stella": {
+  "words": "concentric painted stripes, enamel frame, hard edge colour",
+  "by": "claude"
+ },
+ "strings": {
+  "words": "woven silk thread, braided light, glowing knots",
+  "by": "claude"
+ },
+ "suprematism": {
+  "words": "flat painted planes, black bars, cream and red blocks",
+  "by": "claude"
+ },
+ "timeslice": {
+  "words": "slit-scan streaks, layered time smear, stretched light",
+  "by": "claude"
+ },
+ "tree": {
+  "words": "backlit autumn leaves, leaded coloured glass canopy, amber light",
+  "by": "claude"
+ },
+ "tunnel": {
+  "words": "zooming light rings, stone tunnel walls, vanishing glow",
+  "by": "claude"
+ },
+ "vine": {
+  "words": "whiplash tendrils, brown withering stem, spiral wire",
+  "by": "claude"
+ }
+}

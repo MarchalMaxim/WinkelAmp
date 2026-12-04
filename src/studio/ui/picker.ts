@@ -29,6 +29,8 @@ import type { WidgetPalette } from './widget-palette';
 export interface PickerDeps {
   store: Store; player: Player; api: ShowStore; pack: SongPack; canvas: HTMLCanvasElement;
   catalogue: Map<string, CatalogueEntry>; order: string[]; palette: WidgetPalette;
+  /** Opt-in (the dream app): passed to the note popup. */
+  firstChoice?: string; groups?: string[]; groupOf?: (m: WidgetMeta) => number;
   lib: { sources: Record<string, string>; harness: LabHarness; layers: WaLayers };
   meta(widget: string): WidgetMeta | undefined; notify(n: Notice): void;
 }
@@ -209,6 +211,7 @@ export class Picker {
     });
     const popup = new PickerPopup({
       player: this.d.player, pack, catalogue: this.d.catalogue, order: this.d.order, lib: this.d.lib, meta: this.d.meta, instruments,
+      ...(this.d.firstChoice ? { firstChoice: this.d.firstChoice } : {}), ...(this.d.groups ? { groups: this.d.groups } : {}), ...(this.d.groupOf ? { groupOf: this.d.groupOf } : {}),
       tone: (m, gain, len) => this.tone(m, gain, len),
       commit: (widget, picks, id) => this.commit(widget, picks, id),
       addNotes: (id, widget, picks) => this.addNotes(id, widget, picks),

@@ -43,6 +43,8 @@ export interface DreamFrame {
   keep: number; rate: number;
   /** radians per second */
   drift: number;
+  /** extra follow where something was newly lit (the sidecar's rate_new), per frame at 30 fps; the dream knob 'land' */
+  rate_new: number;
   /** how much of the crisp stage is laid over the dream (the page composites) */
   through: number;
   /** a new unbroken run of dream clips, or a seek */

@@ -27,6 +27,9 @@ export type Action = { type: 'edit'; edit: ShowEdit; group?: string } | { type: 
   | { type: 'notice'; notice: Notice } | { type: 'dismiss'; id: string }
   | { type: 'ui'; patch: Partial<StudioState['ui']> };
 
+/** The dream studio's layout rule: it may refuse an edit (null) or reshape the result. */
+export type ShowShape = (next: Show, prev: Show, edit: ShowEdit) => Show | null;
+
 export const isDirty = (s: StudioState): boolean => !!s.show && canonicalShow(s.show) !== s.saved;
 
 export class Store {
@@ -37,8 +40,8 @@ export class Store {
   readonly history = new History();
   private readonly subs = new Set<(s: StudioState) => void>();
 
-  /** env: the intensity curve for edge pivots (WaLayers.automationAt), passed to applyEdit. */
-  constructor(private readonly env?: EditEnv) {}
+  /** env: the intensity curve for edge pivots (WaLayers.automationAt), passed to applyEdit. shape: the dream studio's layout rule; it may refuse an edit (null) or reshape it. */
+  constructor(private readonly env?: EditEnv, private readonly shape?: ShowShape) {}
 
   dispatch(a: Action): void {
     const s = this.state;
@@ -47,6 +50,7 @@ export class Store {
         if (!s.show || s.ui.recording) return;
         let next = applyEdit(s.show, a.edit, this.env);
         if (next === s.show) return;
+        if (this.shape) { const r = this.shape(next, s.show, a.edit); if (!r || r === s.show) return; next = r; }
         // Reshaped by hand, a composed show is yours now (when it was composed stays); undo gives the composed one back.
         if (next.composer && next.composer.by !== 'user') next = { ...next, composer: { ...next.composer, by: 'user' } };
         this.history.record(s.show, a.group ?? editGroup(a.edit));

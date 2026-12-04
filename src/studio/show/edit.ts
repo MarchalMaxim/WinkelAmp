@@ -11,7 +11,9 @@ import {
   type Clip, type ClipEnumKey, type ClipEnums, type KnobSetting, type PickSet, type Show, type Span,
 } from './show';
 
-export type ClipPatch = { listen?: Listen | null; region?: Region | null; intensity?: Pivot[] | null; fade?: number | null; world?: string | null } & { [K in ClipEnumKey]?: ClipEnums[K] | null };
+export type ClipPatch = { listen?: Listen | null; region?: Region | null; intensity?: Pivot[] | null; fade?: number | null; world?: string | null;
+  /** A dream's sight: ids of the clips it dreams from (null or none: the whole stage). */
+  sees?: string[] | null } & { [K in ClipEnumKey]?: ClipEnums[K] | null };
 
 export type ShowEdit =
   /** A new clip; without a track, on top of what plays over its span. */
@@ -263,6 +265,11 @@ export function applyEdit(show: Show, e: ShowEdit, env?: EditEnv): Show {
       if (p.world !== undefined) {
         const w = p.world === null ? '' : p.world.trim().slice(0, MAX_WORLD);
         if (w) next.world = w; else delete next.world;
+      }
+      if (p.sees !== undefined && c.widget === DREAM) {
+        // Only existing clips that are not dreams, once each.
+        const ok = p.sees === null ? [] : [...new Set(p.sees)].filter((id) => show.clips.some((x) => x.id === id && x.widget !== DREAM));
+        if (ok.length) next.sees = ok; else delete next.sees;
       }
       if (p.fade !== undefined) {
         if (p.fade === null) delete next.fade;

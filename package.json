@@ -11,6 +11,7 @@
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.scripts.json",
     "e2e": "node scripts/studio-check.mjs",
     "picker-check": "node scripts/checks/picker-check.mjs",
+    "dream-check": "node scripts/checks/dream-check.mjs",
     "fidelity": "node scripts/fidelity.mjs",
     "ears": "tsx scripts/ears/server.ts",
     "dream": "node scripts/dream/start.mjs",

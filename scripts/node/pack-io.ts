@@ -35,3 +35,6 @@ export const showsDir = (): string => resolve(process.env.WINKELAMP_SHOWS || res
 
 /** WINKELAMP_MELODIES, else melodies/ beside the shows folder (a test's temp shows folder keeps its own). */
 export const melodiesDir = (): string => resolve(process.env.WINKELAMP_MELODIES || resolve(showsDir(), '..', 'melodies'));
+
+/** WINKELAMP_DREAMS, else dreams/ beside the shows folder: the dream studio's shows (a test's temp shows folder keeps its own). */
+export const dreamsDir = (): string => resolve(process.env.WINKELAMP_DREAMS || resolve(showsDir(), '..', 'dreams'));

@@ -6,7 +6,12 @@ import { canonicalShow, type Show } from '../show/show';
 /** A row of a song's notes.ymt3.json: label is the transcriber's guess at the instrument. */
 export type LabelNote = [start: number, end: number, midi: number, vel: number, label: string];
 
-export interface LibraryEntry { id: string; title: string; duration: number; notesFrom: NotesSource; hasShow: boolean; error?: string }
+export interface LibraryEntry { id: string; title: string; duration: number; notesFrom: NotesSource; hasShow: boolean;
+  /** a dream studio show exists: dreams/<id>.json */
+  hasDream?: boolean; error?: string }
+
+/** Which folder's shows a store reads and writes: the studio's shows, or the dream studio's dreams. */
+export type ShowFolder = 'shows' | 'dreams';
 
 export interface ShowStore {
   songs(): Promise<LibraryEntry[]>;
@@ -48,23 +53,23 @@ async function check(r: Response, what: string): Promise<Response> {
   throw new ApiError(r.status, msg, errors);
 }
 
-function devStore(): ShowStore {
+function devStore(kind: ShowFolder = 'shows'): ShowStore {
   const b = base();
   return {
     async songs() { return ((await (await check(await fetch(`${b}/api/songs`), 'songs')).json()) as { songs: LibraryEntry[] }).songs; },
     async pack(id) { return (await (await check(await fetch(`${b}/songs/${id}/pack.json`, { cache: 'no-store' }), `song ${id}`)).json()) as SongPack; },
     audioUrl: (p) => `${b}/songs/${p.id}/${p.audio}`,
     async show(id) {
-      const r = await fetch(`${b}/api/shows/${id}`, { cache: 'no-store' });
+      const r = await fetch(`${b}/api/${kind}/${id}`, { cache: 'no-store' });
       if (r.status === 404) return null;
-      return (await (await check(r, `show ${id}`)).json()) as Show;
+      return (await (await check(r, `${kind === 'dreams' ? 'dream' : 'show'} ${id}`)).json()) as Show;
     },
     async saveShow(s) {
-      await check(await fetch(`${b}/api/shows/${s.id}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: canonicalShow(s) }), 'save');
+      await check(await fetch(`${b}/api/${kind}/${s.id}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: canonicalShow(s) }), 'save');
     },
-    async description(id) { return (await check(await fetch(`${b}/api/shows/${id}/description`, { cache: 'no-store' }), 'description')).text(); },
+    async description(id) { return (await check(await fetch(`${b}/api/${kind}/${id}/description`, { cache: 'no-store' }), 'description')).text(); },
     async saveDescription(id, text) {
-      await check(await fetch(`${b}/api/shows/${id}/description`, { method: 'PUT', headers: { 'content-type': 'text/markdown' }, body: text }), 'save description');
+      await check(await fetch(`${b}/api/${kind}/${id}/description`, { method: 'PUT', headers: { 'content-type': 'text/markdown' }, body: text }), 'save description');
     },
     async melody(song) { return (await (await check(await fetch(`${b}/api/melodies/${song}`, { cache: 'no-store' }), `melody ${song}`)).json()) as Melody; },
     async saveMelody(m, leaving = false) {
@@ -80,12 +85,12 @@ function devStore(): ShowStore {
 }
 
 /** The dev store when GET /api/health answers; otherwise an error to show the person. */
-export async function connectStore(): Promise<ShowStore> {
+export async function connectStore(kind: ShowFolder = 'shows'): Promise<ShowStore> {
   try {
     const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 1500);
     const r = await fetch(`${base()}/api/health`, { cache: 'no-store', signal: ctl.signal });
     clearTimeout(timer);
-    if (r.ok && ((await r.json()) as { api?: number }).api === 1) return devStore();
+    if (r.ok && ((await r.json()) as { api?: number }).api === 1) return devStore(kind);
   } catch { /* no dev server */ }
   throw new Error('Run npm run dev: the studio needs its dev server');
 }

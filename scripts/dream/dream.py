@@ -25,7 +25,7 @@ MODELS = {
 W, H = 1280, 720
 DEV = 'cuda'
 # The DreamFrame fields the dream reads, with the range it accepts.
-FEEL_RANGE = {'strength': (0.05, 0.95), 'keep': (0.0, 0.8), 'rate': (0.0, 1.0), 'drift': (0.0, 3.0)}
+FEEL_RANGE = {'strength': (0.05, 0.95), 'keep': (0.0, 0.8), 'rate': (0.0, 1.0), 'rate_new': (0.0, 1.0), 'drift': (0.0, 3.0)}
 
 DEFAULT_WORLDS = [
     'macro photograph of glowing ink smoke blooming in dark water, soft light, depth of field',
@@ -295,7 +295,9 @@ def probe_master(path):
 
 def plan_main(a):
     """--plan: every frame of a rendered master, dreamt as the studio would dream it, from a plan of one DreamFrame (or null)
-    per frame (npm run render-show writes it). The frames are composited here exactly as the page does."""
+    per frame (npm run render-show writes it). The frames are composited here exactly as the page does.
+    With --replace only the dream is seen: black where the plan has no dream, and the dream over black where it has one
+    (a sight frame dreams from the sight video, any other from the master); no glow, no stage under it."""
     plan = [json.loads(l) for l in open(a.plan, encoding='utf-8') if l.strip()]
     mw, mh, fps = probe_master(a.master)
     sw, sh = (int(v) for v in a.size.lower().split('x'))
@@ -330,7 +332,7 @@ def plan_main(a):
                 raise SystemExit(f'the sight video has {i} frames, the master more')
             sight = np.frombuffer(sb, np.uint8).reshape(mh, mw, 3)
         if f is None:
-            out = frame
+            out = np.zeros_like(frame) if a.replace else frame
         else:
             glow = bool(f.get('sight'))
             if glow and sight is None:
@@ -340,15 +342,16 @@ def plan_main(a):
             img = d.step(sight if glow else frame, worlds_of(f), 1 / fps, **feel_of(f))
             layer = (F.interpolate(img.float(), size=(mh, mw), mode='bicubic', align_corners=False).clamp(-1, 1) + 1) / 2
             stage = torch.from_numpy(frame).to(DEV).permute(2, 0, 1)[None].float() / 255
+            under = torch.zeros_like(stage) if a.replace else stage
             t = min(1.0, max(0.0, float(f.get('through') or 0)))
-            if t > 0 and not glow:
+            if t > 0 and not glow and not a.replace:
                 layer = (1 - t) * layer + t * torch.maximum(layer, stage)
             k = min(1.0, max(0.0, float(f.get('mix') or 0)))
             m = stage_mask(mw, mh, f.get('region'))
             k = k if m is None else k * m[None, None]
-            if glow:   # the dream of the sight lights the stage: never darkens it, nothing else on the stage changes
+            if glow and not a.replace:   # the dream of the sight lights the stage: never darkens it, nothing else on the stage changes
                 layer = torch.maximum(stage, layer)
-            res = stage * (1 - k) + layer * k
+            res = under * (1 - k) + layer * k
             prev_sight = glow
             out = (res.clamp(0, 1) * 255 + 0.5).byte()[0].permute(1, 2, 0).contiguous().cpu().numpy()
             dreamt += 1
@@ -376,6 +379,7 @@ def main():
     ap.add_argument('--plan', help='a jsonl of one DreamFrame (or null) per frame of --master: dream the whole master')
     ap.add_argument('--master', help='with --plan: the rendered video to dream over')
     ap.add_argument('--sight', help='with --plan: the sight video (render-show writes it), a frame per master frame: the input of the plan frames with sight: true')
+    ap.add_argument('--replace', action='store_true', help='with --plan: only the dream is seen, black where no mood plays; the master is only its input')
     ap.add_argument('--from', dest='t0', type=float, default=0)
     ap.add_argument('--to', dest='t1', type=float, default=10)
     ap.add_argument('--out', required=True)

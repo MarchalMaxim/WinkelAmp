@@ -57,7 +57,7 @@ export const noClipHtml = (picking: boolean): string => `
   ${addHtml(picking)}`;
 
 /** The buttons of the tab with a clip selected. */
-export function wireClip(body: HTMLElement, store: Store, d: { time(): number; seek(t: number): void }): void {
+export function wireClip(body: HTMLElement, store: Store, d: { time(): number; seek(t: number): void; worldChips?: (clip: Clip) => string[] }): void {
   const clip = () => selectedClip(store.state);
   const act = (name: string, run: () => void) => body.querySelector(`[data-act="${name}"]`)?.addEventListener('click', run);
   act('goto', () => { const c = clip(); if (c) d.seek(clipViewTime(c)); });
@@ -79,7 +79,8 @@ export function wireClip(body: HTMLElement, store: Store, d: { time(): number; s
   if (chips) {
     // The worlds this show already uses, then the starting ones: a click brings one back (one undo step).
     const used = (store.state.show?.clips ?? []).filter((c) => c.widget === DREAM && c.world).map((c) => c.world!);
-    for (const w of [...new Set([...used, ...DEFAULT_WORLDS])]) {
+    const now = clip(), extra = now && d.worldChips ? d.worldChips(now) : [];
+    for (const w of [...new Set([...extra, ...used, ...DEFAULT_WORLDS])]) {
       const b = document.createElement('button');
       b.type = 'button'; b.className = 'chip'; b.title = w; b.textContent = w.split(/\s+/).slice(0, 3).join(' ');
       b.addEventListener('click', () => { const c = clip(); if (c) store.dispatch({ type: 'edit', edit: { kind: 'setClip', clip: c.id, patch: { world: w } } }); });

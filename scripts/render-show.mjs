@@ -4,7 +4,7 @@
 //   npm run render-show -- <show id | show.json> [--scale 2] [--fps 60] [--hz 60] [--crf 13] [--preset slow]
 //                          [--master x264|x264-444|prores] [--share | --no-share] [--share-mb-per-min 15]
 //                          [--from 0] [--to <end>] [--out renders/<id>.mp4] [--framemd5 <file>] [--eta-probes K]
-//                          [--no-dream] [--dream-model sd-turbo|sdxl-turbo] [--dream-size WxH] [--headed] [--keep]
+//                          [--no-dream] [--dream-only] [--dream-model sd-turbo|sdxl-turbo] [--dream-size WxH] [--headed] [--keep]
 //
 // The show is shows/<id>.json (or the file given). Its own Vite server (from port 5190) and headless system Chrome open
 // render.html?show=<id>&scale=S (the studio's runtime and Conductor on a 1280·S × 720·S canvas, widgets still in 1280×720
@@ -36,6 +36,7 @@
 // A show with a dream clip also gets <out>.dream.jsonl (what Conductor.dreamNow() said at every frame) and, after the master,
 // <out>-dream.mp4: scripts/dream/dream.py --plan dreams over every frame of the master (needs the wa-dream venv and a GPU;
 // without them one warning and the master stays). Closing line `dream → <path>`.
+// --dream-only: a dream studio show. Only the dream is seen (black where no mood plays); renders/dreams/<id>.mp4 is the dream, <id>.pulse.mp4 the hidden pulse; sdxl-turbo by default.
 // A dream clip with `sees` dreams from the seen clips' drawing alone: then <out>.sight.mp4 (that picture on black, one frame per
 // master frame, black where no dream looks through it) is rendered alongside and dream.py glows it over the master (--sight). The dream video has no share copy.
 // Videos carry the user's recordings: renders/ stays out of git. Needs ffmpeg on the PATH and Chrome.
@@ -48,13 +49,14 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
 import { masterArgs, shareArgs, shareVideoKbps } from './lib/encode.mjs';
+import { dreamOnlyNames } from './lib/dream-only.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const USAGE = 'usage: npm run render-show -- <show id | show.json> [--scale 2] [--fps 60] [--hz 60] [--crf 13] [--preset slow] '
   + '[--master x264|x264-444|prores] [--share | --no-share] [--share-mb-per-min 15] [--from 0] [--to <end>] [--out renders/<id>.mp4] '
-  + '[--framemd5 <file>] [--eta-probes K] [--no-dream] [--dream-model sd-turbo|sdxl-turbo] [--dream-size WxH] [--headed] [--keep]';
+  + '[--framemd5 <file>] [--eta-probes K] [--no-dream] [--dream-only] [--dream-model sd-turbo|sdxl-turbo] [--dream-size WxH] [--headed] [--keep]';
 const VALUED = ['out', 'fps', 'hz', 'from', 'to', 'crf', 'framemd5', 'scale', 'preset', 'master', 'share-mb-per-min', 'eta-probes', 'dream-model', 'dream-size'];
-const FLAGS = ['headed', 'keep', 'share', 'no-share', 'no-dream'];
+const FLAGS = ['headed', 'keep', 'share', 'no-share', 'no-dream', 'dream-only'];
 const argv = process.argv.slice(2);
 const opts = {}, pos = [];
 for (let i = 0; i < argv.length; i++) {
@@ -78,7 +80,9 @@ const FPS = num('fps', 60), HZ = num('hz', 60), CRF = num('crf', 13), SCALE = nu
 const PRESET = opts.preset ?? 'slow', MASTER = opts.master ?? 'x264';
 if (opts.share && opts['no-share']) fail('--share or --no-share, not both');
 const SHARE = !opts['no-share'];
-const DREAM_MODEL = opts['dream-model'] ?? 'sd-turbo';
+const ONLY = !!opts['dream-only'];
+if (ONLY && opts['no-dream']) fail('--dream-only needs the dream: not with --no-dream');
+const DREAM_MODEL = opts['dream-model'] ?? (ONLY ? 'sdxl-turbo' : 'sd-turbo');
 if (!['sd-turbo', 'sdxl-turbo'].includes(DREAM_MODEL)) fail('--dream-model is sd-turbo or sdxl-turbo');
 const DREAM_SIZE = opts['dream-size'] ?? (DREAM_MODEL === 'sdxl-turbo' ? '1024x576' : '768x448');
 if (!/^\d+x\d+$/.test(DREAM_SIZE)) fail('--dream-size is WxH, e.g. 768x448');
@@ -180,7 +184,7 @@ try {
   const { validateShow } = await vite.ssrLoadModule('/src/studio/show/show.ts');
   const { loadCatalogue } = await vite.ssrLoadModule('/scripts/node/catalogue.ts');
   const { loadLayers } = await vite.ssrLoadModule('/scripts/node/layers.ts');
-  const { songsDir, showsDir } = await vite.ssrLoadModule('/scripts/node/pack-io.ts');
+  const { songsDir, showsDir, dreamsDir } = await vite.ssrLoadModule('/scripts/node/pack-io.ts');
   const songs = songsDir(), widgets = loadCatalogue().widgets;
   const readPack = (id) => {
     const f = path.join(songs, id, 'pack.json');
@@ -193,6 +197,10 @@ try {
   let show;
   if (arg.endsWith('.json') || existsSync(arg)) {
     show = JSON.parse(readFileSync(path.resolve(arg), 'utf8'));
+  } else if (ONLY) {   // a dream show is only ever one of dreams/, never the studio's shows/ copy
+    const f = path.join(dreamsDir(), `${arg}.json`);
+    if (!existsSync(f)) throw new Error(`no dream show ${arg}: no ${f}`);
+    show = JSON.parse(readFileSync(f, 'utf8'));
   } else if (existsSync(path.join(showsDir(), `${arg}.json`))) {
     show = JSON.parse(readFileSync(path.join(showsDir(), `${arg}.json`), 'utf8'));
   } else throw new Error(`no show ${arg}: not a file and not in ${showsDir()}`);
@@ -211,12 +219,16 @@ try {
   const n = Math.round((end - start) * FPS), secs = n / FPS;
   const ext = MASTER === 'prores' ? '.mov' : '.mp4';
   const asked = path.resolve(opts.out ?? path.join(ROOT, 'renders', show.id));
-  const out = path.extname(asked) ? asked : asked + ext;   // --out renders/x gets the master's own extension
+  let out = path.extname(asked) ? asked : asked + ext;   // --out renders/x gets the master's own extension
   const stem = out.replace(/\.[^./\\]+$/, '');
-  const planOut = `${stem}.dream.jsonl`, dreamOut = `${stem}-dream.mp4`, sightOut = `${stem}.sight.mp4`;
+  let planOut = `${stem}.dream.jsonl`, dreamOut = `${stem}-dream.mp4`, sightOut = `${stem}.sight.mp4`;
+  let shareOut = `${stem}-share.mp4`, sheetOut = `${stem}-sheet.png`;
+  if (ONLY) {   // a dream show: the dream is the master; the hidden pulse (what ffmpeg and the sound mux write below) is its input
+    ({ pulse: out, plan: planOut, dream: dreamOut, sight: sightOut, share: shareOut, sheet: sheetOut } = dreamOnlyNames({ root: ROOT, id: show.id, out: opts.out, ext }));
+  }
   const DREAMING = !opts['no-dream'] && show.clips.some((c) => c.widget === 'dream' && c.world?.trim());
   const SIGHT = DREAMING && show.clips.some((c) => c.widget === 'dream' && c.sees?.length);   // some dream dreams from seen clips only
-  const shareOut = `${stem}-share.mp4`, sheetOut = `${stem}-sheet.png`;
+  if (ONLY && !DREAMING) throw new Error('a dream show needs a mood: a dream clip with words (world)');
   mkdirSync(path.dirname(out), { recursive: true });
   tmp = mkdtempSync(path.join(tmpdir(), 'wa-render-show-'));
   console.log(`work folder → ${tmp}`);   // the export job removes it if this process is killed before its cleanup
@@ -446,32 +458,36 @@ try {
     writeFileSync(planOut, plan.map((f) => JSON.stringify(f)).join('\n') + '\n');
     const py = process.env.WINKELAMP_PY_DREAM
       || path.join(homedir(), '.venvs', 'wa-dream', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python');
-    if (!existsSync(py)) console.log(`warning  no dream Python at ${py} (set WINKELAMP_PY_DREAM): the master is kept without the dream`);
-    else {
+    if (!existsSync(py)) {
+      if (ONLY) throw new Error(`no dream Python at ${py} (set WINKELAMP_PY_DREAM)`);
+      console.log(`warning  no dream Python at ${py} (set WINKELAMP_PY_DREAM): the master is kept without the dream`);
+    } else {
       console.log(`dream pass: ${DREAM_MODEL} at ${DREAM_SIZE} over ${n} frames`);
       const d = spawn(py, ['-u', path.join(ROOT, 'scripts', 'dream', 'dream.py'), '--plan', planOut, '--master', out, '--out', dreamOut,
-        '--model', DREAM_MODEL, '--size', DREAM_SIZE, ...(SIGHT ? ['--sight', sightOut] : [])], { stdio: ['ignore', 'pipe', 'pipe'] });
+        '--model', DREAM_MODEL, '--size', DREAM_SIZE, ...(SIGHT ? ['--sight', sightOut] : []), ...(ONLY ? ['--replace'] : [])], { stdio: ['ignore', 'pipe', 'pipe'] });
       procs.add(d); d.on('close', () => procs.delete(d));
       d.stdout.on('data', (b) => process.stdout.write(b));
       d.stderr.on('data', (b) => process.stderr.write(b));
       const status = await new Promise((res) => { d.on('error', () => res(-1)); d.on('close', (c) => res(c)); });
       if (status === 0 && existsSync(dreamOut)) dreamed = dreamOut;
+      else if (ONLY) throw new Error(`the dream pass failed (exit ${status}; no GPU or a missing package?)`);
       else console.log(`warning  the dream pass failed (exit ${status}; no GPU or a missing package?): the master is kept without the dream`);
     }
   }
 
   // The share copy, in two passes over the master.
   let shareSecs = 0;
+  const visible = ONLY ? dreamed : out;   // what is seen: the dream alone, or the master
   if (SHARE) {
     const t1 = Date.now(), kbps = shareVideoKbps(MB_PER_MIN), passlog = path.join(tmp, 'share');
     console.log(`share copy: 1920×1080, 30 fps, ${kbps} kbit/s + AAC 128k (${MB_PER_MIN} MB a minute), two passes`);
-    for (const pass of [1, 2]) await run('ffmpeg', shareArgs({ input: out, pass, kbps, out: shareOut, passlog })).done;
+    for (const pass of [1, 2]) await run('ffmpeg', shareArgs({ input: visible, pass, kbps, out: shareOut, passlog })).done;
     shareSecs = (Date.now() - t1) / 1000;
   }
 
   // The sheet: the master's first frame and one every 10 s after, 384 px wide, six to a row.
   const tiles = Math.max(1, Math.floor((secs - 1e-9) / 10) + 1), cols = Math.min(6, tiles), rows = Math.ceil(tiles / cols);
-  await run('ffmpeg', ['-y', '-hide_banner', '-loglevel', 'error', '-i', out, '-vf',
+  await run('ffmpeg', ['-y', '-hide_banner', '-loglevel', 'error', '-i', visible, '-vf',
     `select='isnan(prev_selected_t)+gte(t-prev_selected_t\\,10)',scale=384:-2,tile=${cols}x${rows}`,
     '-fps_mode', 'vfr', '-frames:v', '1', '-update', '1', sheetOut]).done;
 
@@ -480,10 +496,11 @@ try {
     + `sound ${(muxSecs / secs).toFixed(2)}${SHARE ? `, share ${(shareSecs / secs).toFixed(2)}` : ''})`
     + (eta ? `; the ETA said ${clock(eta.total)} (${(100 * (total - eta.total) / eta.total).toFixed(0)} % off)` : ''));
   const mb = (f) => `${(statSync(f).size / 1e6).toFixed(1)} MB`;
-  console.log(`master → ${out} (${mb(out)})`);
+  console.log(`master → ${visible} (${mb(visible)})`);
+  if (ONLY) console.log(`pulse → ${out} (${mb(out)})`);
   if (SHARE) console.log(`share → ${shareOut} (${mb(shareOut)}; send it in WhatsApp as a document)`);
   console.log(`sheet → ${sheetOut}`);
-  if (dreamed) console.log(`dream → ${dreamed} (${mb(dreamed)})`);
+  if (dreamed && !ONLY) console.log(`dream → ${dreamed} (${mb(dreamed)})`);
   const errs = Object.entries(widgetErrors);
   if (errs.length) { console.log('widgets that stopped (the rest of the picture went on):'); for (const [id, e] of errs) console.log(`  ${id}: ${e}`); }
   if (pageErrors.length) { console.error(`page errors:\n  ${[...new Set(pageErrors)].join('\n  ')}`); code = 1; }

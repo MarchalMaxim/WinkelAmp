@@ -1,0 +1,14 @@
+/* The dream studio: the studio's look, with a labelled Mood band behind the two bottom rows of the timeline. */
+.dream-app .tracks { min-height: calc(var(--row, 26px) * 3); background:
+  linear-gradient(to top, rgba(120, 90, 200, 0.12) 0 calc(var(--row, 26px) * 2), transparent 0),
+  repeating-linear-gradient(to top, #0d0a0d 0 25px, #171216 25px 26px); }
+.dream-app .tracks::before { content: 'Mood'; position: absolute; left: 6px; bottom: calc(var(--row, 26px) * 2 - 14px); font-size: 10px;
+  letter-spacing: 0.08em; text-transform: uppercase; opacity: 0.5; pointer-events: none; z-index: 1; }
+.dream-app .clip[data-key^="dream#"], .dream-app .clip[data-key^="dream@"] { border-style: dashed; }
+.dream-app [data-peek][aria-pressed="true"] { border-color: var(--on); color: var(--fg); background: #b43a2a33; }
+.app-switch { margin-left: 12px; font-size: 12px; color: var(--dim, #999); text-decoration: none; align-self: center; }
+.app-switch:hover { color: var(--fg); }
+.dream-from { display: grid; gap: 4px; margin-top: 16px; }
+.dream-from .layers-title { margin-bottom: 2px; }
+.dream-from p { margin: 2px 0 0; }
+.dream-from .from { display: flex; align-items: center; gap: 8px; font-size: 13px; }

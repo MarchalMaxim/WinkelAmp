@@ -6,7 +6,7 @@
 import { TRACK_IDS } from '../pack/instruments';
 import type { SongPack } from '../pack/pack';
 import type { Layer } from '../show/show';
-import { DREAM, instanceKey, listenOf } from '../show/show';
+import { DREAM, instanceKey, listenOf, type Clip } from '../show/show';
 import { studioLayers } from '../../widgets/layers-source';
 import { labTagWords, labTags } from '../../widgets/sources';
 import { tagsOf } from '../../widgets/tags';
@@ -36,6 +36,12 @@ interface Deps {
   editPicks(id: string): void;
   /** Opens the dialog that chooses the transcriber and redoes this song's notes. */
   redoTranscription(): void;
+  /** The dream studio's own groups for the picker and palette (absent: the verdict groups). */
+  groups?: string[]; groupOf?: (m: WidgetMeta) => number;
+  /** Extra things in the clip tab, drawn after it is built and on each sync (the dream studio's "Dreams from"). */
+  clipExtras?: (clip: Clip, body: HTMLElement, state: StudioState) => void;
+  /** Extra world chips of a dream clip, shown before the usual ones. */
+  worldChips?: (clip: Clip) => string[];
 }
 
 const esc = (s: unknown): string => String(s ?? '').replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch]!);
@@ -116,7 +122,7 @@ export class Panel {
     if (!s.show) return;
     if (this.tab === 'show') { if (this.key !== 'show') { this.key = 'show'; this.buildShow(s); } else this.syncShow(s); return; }
     const c = selectedClip(s);
-    const key = JSON.stringify([c?.id ?? null, c?.widget ?? null, this.picking, s.ui.recording]);
+    const key = JSON.stringify([c?.id ?? null, c?.widget ?? null, this.picking, s.ui.recording, this.d.worldChips ? (c?.sees ?? null) : null]);
     if (key !== this.key) { this.key = key; this.buildClip(s); } else this.syncClip(s);
   }
 
@@ -146,7 +152,7 @@ export class Panel {
     } else {
       const entry = this.d.catalogue.get(c.widget), m = entry?.meta, err = this.d.errors()[instanceKey(c)];
       body.innerHTML = clipHtml({ name: m?.name ?? c.widget, verdict: m ? verdictTag(m) : '<span class="tag v-drop">missing</span>', blurb: m?.blurb ?? '', hue: widgetHue(c.widget), picking: this.picking, dream: c.widget === DREAM, ...(err ? { err } : {}) });
-      wireClip(body, this.d.store, { time: this.d.time, seek: this.d.seek });
+      wireClip(body, this.d.store, { time: this.d.time, seek: this.d.seek, ...(this.d.worldChips ? { worldChips: this.d.worldChips } : {}) });
       body.querySelector('[data-defaults]')!.addEventListener('click', () => {
         const group = `defaults:${c.id}:${++this.knobDrag}`, now = selectedClip(this.d.store.state);
         for (const key of Object.keys(now?.knobs ?? {})) this.edit({ type: 'edit', edit: { kind: 'setKnob', clip: c.id, key, value: null }, group });
@@ -200,7 +206,7 @@ export class Panel {
     mountWidgetPicker(box, {
       metas: this.metas(), words: labTagWords(), tracks: TRACK_IDS.filter((id) => (pack.tracks?.[id]?.notes.length ?? 0) > 0),
       here: this.playingHere(), state: this.pickerState,
-      groups: GROUPS, groupOf, verdict: verdictTag, hue: widgetHue,
+      groups: this.d.groups ?? GROUPS, groupOf: this.d.groupOf ?? groupOf, verdict: verdictTag, hue: widgetHue,
       pick: (id) => this.addWidget(id),
     });
   }
@@ -226,7 +232,8 @@ export class Panel {
 
   /** Ctrl+P: a new clip at the playhead. A widget already playing there can go on again, as a copy of its own. */
   paletteRequest(): PaletteRequest {
-    const metas = this.metas().map((m, k) => ({ m, k })).sort((a, b) => groupOf(a.m) - groupOf(b.m) || a.k - b.k).map((x) => x.m);
+    const group = this.d.groupOf ?? groupOf;
+    const metas = this.metas().map((m, k) => ({ m, k })).sort((a, b) => group(a.m) - group(b.m) || a.k - b.k).map((x) => x.m);
     return {
       title: `Add at ${clock(this.d.time())}`,
       metas, here: this.playingHere(), hereWord: 'playing here',
@@ -249,6 +256,7 @@ export class Panel {
     const defaults = this.body.querySelector<HTMLButtonElement>('[data-defaults]');
     if (defaults) defaults.hidden = !Object.keys(c.knobs ?? {}).length;
     this.controls?.sync();
+    this.d.clipExtras?.(c, this.body, s);
     this.where();
   }
 

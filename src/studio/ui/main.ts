@@ -10,7 +10,7 @@ import { characterLabel, sectionCharacters } from '../compose/character';
 import { Conductor } from '../show/conductor';
 import { markLabelAt, songMarks, structureTimes } from '../show/marks';
 import { clipsAt } from '../show/schedule';
-import { SHOW_VERSION, canonicalShow, hasHowPresent, repairShow, validateShow, widgetOfKey, type Show } from '../show/show';
+import { DREAM, SHOW_VERSION, canonicalShow, hasHowPresent, repairShow, validateShow, widgetOfKey, type Show } from '../show/show';
 import { toMeta } from '../../widgets/catalogue';
 import { groupChords } from '../../widgets/chords';
 import { instantiate } from '../../widgets/instantiate';
@@ -197,6 +197,8 @@ async function boot(): Promise<void> {
       catalogue.set(id, { meta, tool }); metas.set(id, meta);
     } catch (e) { failed.push(`${id} (${(e as Error).message})`); }
   }
+  // Dream is made in the dream studio (dream.html): not offered here, but still known, so the dreamt shows load, play and render.
+  const offered = order.filter((id) => id !== DREAM);
   if (failed.length) store.dispatch({ type: 'notice', notice: { id: 'widgets', level: 'warn', text: `Some widgets did not load: ${failed.join('; ')}.` } });
 
   songLength = pack.duration;
@@ -288,14 +290,14 @@ async function boot(): Promise<void> {
   ui.timeline.append(timeline.el);
   const palette = new WidgetPalette();
   const picker = new Picker({
-    store, player, api, pack, canvas, catalogue, order, palette, lib,
+    store, player, api, pack, canvas, catalogue, order: offered, palette, lib,
     meta: (id) => metas.get(id), notify: (notice) => store.dispatch({ type: 'notice', notice }),
   });
   // Its seeks show the picture there, as the studio's do: the poster would hide it on the way back.
   const openPicker = (set?: string) => { ui.poster.hidden = true; void picker.open(set); };
   ui.pick.addEventListener('click', () => openPicker());
   const panel = new Panel({
-    store, api, song: pack, catalogue, order, drives: harness.drives, icon,
+    store, api, song: pack, catalogue, order: offered, drives: harness.drives, icon,
     time: () => player.time, features: () => runtime.ctx.feat, errors: () => runtime.errors, seek, editPicks: openPicker,
     duration: () => player.duration || pack.duration, marks: markTimes,
     redoTranscription: () => void adder.redo(pack),

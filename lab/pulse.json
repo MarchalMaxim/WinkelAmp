@@ -1,0 +1,12 @@
+{
+  "fireworks-snap": { "why": "Proven under the fiery dreams of the sigh: says when, where and how hard. Real blows only.", "tested": true, "knobs": { "range": 0.06 } },
+  "fireworks": { "why": "Gentler fireworks that drop close notes: for dense ff passages.", "tested": false, "knobs": { "range": 0.06 } },
+  "hammer": { "why": "A crisp bar at the pitch height; its width is how hard.", "tested": false, "knobs": { "touch": 3, "size": 2 } },
+  "handover": { "why": "One slab per note by pitch; long notes only, it flashes on fast lines.", "tested": false, "knobs": {} },
+  "squares-snap": { "why": "Big soft bloom and decay; shake off, it jitters the dream.", "tested": false, "knobs": { "shake": 0 } },
+  "ivory": { "why": "Milky keys for picked climbing lines.", "tested": false, "knobs": { "cracks": 0 } },
+  "harp": { "why": "Soft light, a clear attack, a quiet decay.", "tested": false, "knobs": { "dream": 1, "aura": 1.6 } },
+  "current": { "why": "One moving light; it drifts even without notes.", "tested": false, "knobs": { "threads": 1 } },
+  "duet": { "why": "Two soft masses that lunge on attacks.", "tested": false, "knobs": {} },
+  "fields": { "why": "Big light areas, closer to a ground than a pulse: use low.", "tested": false, "knobs": { "presence": 0.5 } }
+}

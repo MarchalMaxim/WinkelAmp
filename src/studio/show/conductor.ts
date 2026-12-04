@@ -209,7 +209,7 @@ export class Conductor implements Stepper {
     const reset = this.dreamReset;
     this.dreamReset = false;
     return { t, worlds: d.worlds, mix, strength: Math.min(0.95, v('depth') * (0.5 + 0.5 * mix)), keep: v('glue'), rate: v('follow'),
-      drift: v('drift'), through: v('through'), reset, region: d.region, sight: d.sees.length > 0 };
+      drift: v('drift'), rate_new: v('land'), through: v('through'), reset, region: d.region, sight: d.sees.length > 0 };
   }
 
   /** The picture of the seen clips on black at the last step (what a sight frame dreams from), or null without a runtime sight. */

@@ -3,6 +3,7 @@
  *
  *   npm run check-show                     every shows/*.json
  *   npm run check-show -- <file…>          these files
+ *   npm run check-show -- --dreams [<id…>] the dream studio's shows (dreams/*.json), or the bare ids in dreams/
  *   npm run check-show -- --fix [<file…>]  also write the repair (repairShow, then canonicalShow) where it leaves no errors
  *                                          (unknown properties are dropped then: each is named with what it held)
  *   npm run check-show -- --summary <id | file>  one line per clip and per set of picks, without the note lists (no checking)
@@ -17,7 +18,7 @@ import { isSlug } from '../src/studio/pack/pack';
 import type { Note, SongNotes } from '../src/widgets/types';
 import { loadCatalogue } from './node/catalogue';
 import { loadLayers } from './node/layers';
-import { showsDir, songsDir } from './node/pack-io';
+import { dreamsDir, showsDir, songsDir } from './node/pack-io';
 
 /** A show without its note lists: id, song, clip count, a line per clip and per set of picks. */
 function summarize(x: unknown): string[] {
@@ -57,16 +58,16 @@ if (sum >= 0) {
   }
   process.exit(0);
 }
-const fix = argv.includes('--fix');
-const unknown = argv.filter((a) => a.startsWith('--') && a !== '--fix');
+const fix = argv.includes('--fix'), dreams = argv.includes('--dreams');
+const unknown = argv.filter((a) => a.startsWith('--') && a !== '--fix' && a !== '--dreams');
 if (unknown.length) {
-  console.error(`unknown option ${unknown.join(' ')}\nusage: npm run check-show -- [--fix] [<show.json>…]\n       npm run check-show -- --summary <show id | show.json>`);
+  console.error(`unknown option ${unknown.join(' ')}\nusage: npm run check-show -- [--fix] [--dreams] [<show.json>…]\n       npm run check-show -- --summary <show id | show.json>`);
   process.exit(2);
 }
-// A bare show id means shows/<id>.json.
-let files = argv.filter((a) => !a.startsWith('--')).map((f) => (!existsSync(f) && existsSync(join(showsDir(), `${f}.json`)) ? join(showsDir(), `${f}.json`) : resolve(f)));
+// A bare show id means shows/<id>.json (dreams/<id>.json with --dreams).
+const dir = dreams ? dreamsDir() : showsDir();
+let files = argv.filter((a) => !a.startsWith('--')).map((f) => (!existsSync(f) && existsSync(join(dir, `${f}.json`)) ? join(dir, `${f}.json`) : resolve(f)));
 if (!files.length) {
-  const dir = showsDir();
   files = existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('.json')).sort().map((f) => join(dir, f)) : [];
   if (!files.length) { console.log(`no shows in ${dir}`); process.exit(0); }
 }

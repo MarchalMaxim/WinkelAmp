@@ -11,6 +11,7 @@
  *   PUT  /api/shows/<id>                  validateShow (the pack's duration, the Node catalogue), else 400 { errors };
  *                                         writes canonicalShow, 204
  *   GET|PUT /api/shows/<id>/description   text ≤ 20 KB, shows/<id>.description.md
+ *   GET|PUT /api/dreams/<id>, /api/dreams/<id>/description   the same, in dreams/ (the dream studio's shows); /api/songs also says hasDream
  *   GET  /api/songs/<id>/labels           { notes: LabelNote[] }: the rows of songs/<id>/notes.ymt3.json, none without one
  *   GET  /api/melodies/<song>             the song's marked melody; an empty one (not a 404) when it has no file
  *   PUT  /api/melodies/<song>             validateMelody, for this song, else 400 { errors }; writes canonicalMelody, 204
@@ -20,8 +21,11 @@
  *                                         202 { job }, 409 while one runs (one at a time)
  *   GET  /api/render/jobs                 { job: the latest | null }
  *   GET|DELETE /api/render/jobs/<job>     RenderJobView: state, progress, eta, message, files; DELETE cancels it
+ *                                         ?app=dream: a dream studio show (dreams/<id>.json): `--dream-only --fps 30`, scale 1 unless
+ *                                         asked, ?model=sd-turbo|sdxl-turbo, files in renders/dreams/
  *   The render routes answer only this machine, reads included: they start a long job and name files on disk.
- * The plugin watches shows/*.json and sends the HMR event `studio:show-changed` { id } (Claude edits shows on disk).
+ * The plugin watches shows/*.json and sends the HMR event `studio:show-changed` { id } (Claude edits shows on disk),
+ * and dreams/*.json the same way as `dream:show-changed` { id }.
  */
 import { spawn } from 'node:child_process';
 import { createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -34,7 +38,7 @@ import { validatePack, type SongPack } from '../src/studio/pack/pack';
 import { canonicalMelody, emptyMelody, validateMelody, type Melody } from '../src/studio/show/melody';
 import { canonicalShow, validateShow, type Show } from '../src/studio/show/show';
 import { labWidgetIds, loadCatalogue } from './node/catalogue';
-import { isSlug, melodiesDir, REPO, showsDir, songsDir } from './node/pack-io';
+import { dreamsDir, isSlug, melodiesDir, REPO, showsDir, songsDir } from './node/pack-io';
 
 import type { LibraryEntry } from '../src/studio/ui/api';
 import type { RenderJobView } from '../src/studio/ui/record';
@@ -176,11 +180,12 @@ const unclock = (t: string): number => { const [m, s] = t.split(':').map(Number)
  *   `  2:08 of 2:16: 150/600 frames (25 %), … about 0:15 left` → the frames drawn, and the frames' time left;
  *   `ETA 12:34 in all (…): done about 21:40` → the whole render's seconds from its start;
  *   `share copy: …` → the share phase (every frame is drawn);
- *   `master → <path> (12 MB)`, `share → <path> (…)`, `sheet → <path>` → a file.
+ *   `dream frame 300/1800  12.0 fps  ETA 125 s  (300 dreamt)` → the dream pass: frames dreamt, seconds left;
+ *   `master → <path> (12 MB)`, `share → <path> (…)`, `sheet → <path>`, `pulse → <path>` → a file.
  */
 export function renderLine(line: string): {
-  frames?: { done: number; n: number }; left?: number; total?: number; phase?: 'share';
-  file?: { kind: 'master' | 'share' | 'sheet'; path: string }; work?: string;
+  frames?: { done: number; n: number }; dream?: { done: number; n: number }; left?: number; total?: number; phase?: 'share';
+  file?: { kind: 'master' | 'share' | 'sheet' | 'pulse'; path: string }; work?: string;
 } {
   const l = line.trim();
   let m = /^\d+:\d\d of \d+:\d\d: (\d+)\/(\d+) frames .*about (\d+:\d\d) left$/.exec(l);
@@ -188,8 +193,10 @@ export function renderLine(line: string): {
   m = /^ETA (\d+:\d\d) in all\b/.exec(l);
   if (m) return { total: unclock(m[1]) };
   if (l.startsWith('share copy:')) return { phase: 'share' };
-  m = /^(master|share|sheet) → (.+?)(?: \([^()]*\))?$/.exec(l);
-  if (m) return { file: { kind: m[1] as 'master' | 'share' | 'sheet', path: m[2] } };
+  m = /^dream frame (\d+)\/(\d+)\s.*ETA (\d+) s/.exec(l);
+  if (m) return { dream: { done: Number(m[1]), n: Number(m[2]) }, left: Number(m[3]) };
+  m = /^(master|share|sheet|pulse) → (.+?)(?: \([^()]*\))?$/.exec(l);
+  if (m) return { file: { kind: m[1] as 'master' | 'share' | 'sheet' | 'pulse', path: m[2] } };
   m = /^work folder → (.+)$/.exec(l);
   if (m) return { work: m[1] };
   return {};
@@ -202,6 +209,8 @@ interface RenderJob {
   /** When the render should end (ms): from the ETA line, else from the frames' time left. */
   endsAt: number | null;
   fromEta: boolean;
+  /** A dream studio render: the frames are the first fifth of the progress, the dream pass the rest. */
+  dream: boolean;
   /** The temp folder of the show sent as the body. */
   tmp: string | null;
   /** render-show's own temp folder (its `work folder →` line), removed here when it did not finish. */
@@ -225,13 +234,14 @@ function queryNumber(url: URL, k: string): number | undefined {
 const tag = (n: number): string => String(Math.round(n * 10) / 10);
 
 /** The render jobs: one running at a time, every one kept for GET (a few a session). */
-function renderJobs(dirs: { songs: string; shows: string }, spawnRender: RenderSpawner) {
+function renderJobs(dirs: { songs: string; shows: string; dreams: string }, spawnRender: RenderSpawner) {
   const jobs = new Map<string, RenderJob>();
   let latest: RenderJob | null = null, count = 0;
 
   const start = (id: string, url: URL, body: Buffer): RenderJobView => {
     if (latest?.view.state === 'running') throw new HttpError(409, `an HD render of ${latest.view.show} is running: one at a time`);
-    const scale = queryNumber(url, 'scale') ?? 2;
+    const dream = url.searchParams.get('app') === 'dream';
+    const scale = queryNumber(url, 'scale') ?? (dream ? 1 : 2);
     if (![1, 2, 3].includes(scale)) throw new HttpError(400, `?scale= is 1, 2 or 3, not ${scale}`);
     const from = queryNumber(url, 'from'), to = queryNumber(url, 'to');
     if (from !== undefined && to !== undefined && !(to > from)) throw new HttpError(400, `?to= (${to}) must come after ?from= (${from})`);
@@ -243,17 +253,28 @@ function renderJobs(dirs: { songs: string; shows: string }, spawnRender: RenderS
       tmp = mkdtempSync(join(tmpdir(), 'wa-render-job-'));
       show = join(tmp, `${id}.json`);
       writeFileSync(show, body);
-    } else show = existsSync(join(dirs.shows, `${id}.json`)) ? join(dirs.shows, `${id}.json`) : id;
+    } else {
+      const saved = join(dream ? dirs.dreams : dirs.shows, `${id}.json`);
+      show = existsSync(saved) ? saved : id;
+    }
     const args = [show, '--scale', String(scale)];
+    if (dream) {
+      args.push('--dream-only', '--fps', '30');
+      const model = url.searchParams.get('model');
+      if (model !== null) {
+        if (model !== 'sd-turbo' && model !== 'sdxl-turbo') throw new HttpError(400, `?model= is sd-turbo or sdxl-turbo, not ${JSON.stringify(model)}`);
+        args.push('--dream-model', model);
+      }
+    }
     if (from !== undefined) args.push('--from', String(from));
     if (to !== undefined) args.push('--to', String(to));
     // A part of the song gets its own name, so it never replaces the whole song's master.
-    if (from !== undefined || to !== undefined) args.push('--out', join(REPO, 'renders', `${id}-${tag(from ?? 0)}-${to === undefined ? 'end' : tag(to)}`));
+    if (from !== undefined || to !== undefined) args.push('--out', join(REPO, 'renders', ...(dream ? ['dreams'] : []), `${id}-${tag(from ?? 0)}-${to === undefined ? 'end' : tag(to)}`));
 
-    const child = spawnRender(args, { WINKELAMP_SONGS: dirs.songs, WINKELAMP_SHOWS: dirs.shows });
+    const child = spawnRender(args, { WINKELAMP_SONGS: dirs.songs, WINKELAMP_SHOWS: dirs.shows, ...(dream ? { WINKELAMP_DREAMS: dirs.dreams } : {}) });
     const job: RenderJob = {
       view: { id: `${Date.now().toString(36)}-${++count}`, show: id, state: 'running', progress: 0, message: 'starting render-show' },
-      child, started: Date.now(), endsAt: null, fromEta: false, tmp, work: null,
+      child, started: Date.now(), endsAt: null, fromEta: false, dream, tmp, work: null,
     };
     jobs.set(job.view.id, job); latest = job; children.add(child);
     const read = (raw: string) => {
@@ -261,7 +282,14 @@ function renderJobs(dirs: { songs: string; shows: string }, spawnRender: RenderS
       if (!line) return;
       const r = renderLine(line), now = Date.now();
       if (!r.work) job.view.message = line;   // the temp folder is the job's business, not the user's
-      if (r.frames) job.view.progress = r.frames.n ? Math.min(1, r.frames.done / r.frames.n) : 0;
+      if (r.frames) {
+        const frac = r.frames.n ? Math.min(1, r.frames.done / r.frames.n) : 0;
+        job.view.progress = job.dream ? 0.2 * frac : frac;
+      }
+      if (r.dream && job.dream) {
+        job.view.progress = 0.2 + 0.8 * (r.dream.n ? Math.min(1, r.dream.done / r.dream.n) : 0);
+        job.endsAt = now + (r.left ?? 0) * 1000; job.fromEta = true;
+      }
       if (r.left !== undefined && !job.fromEta) job.endsAt = now + r.left * 1000;
       if (r.total !== undefined) { job.endsAt = job.started + r.total * 1000; job.fromEta = true; }
       if (r.phase === 'share') job.view.progress = 1;
@@ -343,10 +371,10 @@ export interface ApiOptions {
   spawnRender?: RenderSpawner;
 }
 
-/** dirs.melodies: by default melodies/ beside the shows, so a temp shows folder never writes the real one. */
-export function apiMiddleware(dirs: { songs: string; shows: string; melodies?: string }, o: ApiOptions = {}): Connect.NextHandleFunction {
-  const { songs, shows } = dirs, melodies = dirs.melodies ?? resolve(shows, '..', 'melodies');
-  const render = renderJobs(dirs, o.spawnRender ?? spawnRenderShow);
+/** dirs.melodies and dirs.dreams: by default beside the shows, so a temp shows folder never writes the real ones. */
+export function apiMiddleware(dirs: { songs: string; shows: string; melodies?: string; dreams?: string }, o: ApiOptions = {}): Connect.NextHandleFunction {
+  const { songs, shows } = dirs, melodies = dirs.melodies ?? resolve(shows, '..', 'melodies'), dreams = dirs.dreams ?? resolve(shows, '..', 'dreams');
+  const render = renderJobs({ songs, shows, dreams }, o.spawnRender ?? spawnRenderShow);
   const handle = async (req: IncomingMessage, res: ServerResponse, next: () => void): Promise<void> => {
     const url = new URL(req.url ?? '/', 'http://local');
     const path = (req.url ?? '/').split('?')[0];
@@ -377,17 +405,18 @@ export function apiMiddleware(dirs: { songs: string; shows: string; melodies?: s
 
     if (parts[0] === 'songs') {
       if (parts.length === 1 && method === 'GET') {
-        const list: LibraryEntry[] = [];
+        const list: (LibraryEntry & { hasDream?: boolean })[] = [];
         const ids = existsSync(songs) ? readdirSync(songs, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort() : [];
         for (const id of ids) {
           if (!isSlug(id) || !existsSync(join(songs, id, 'pack.json'))) continue;
           const { pack, error } = readPack(songs, id);
           const hasShow = existsSync(join(shows, `${id}.json`));
-          const e: LibraryEntry = {
+          const e: LibraryEntry & { hasDream?: boolean } = {
             id, title: typeof pack?.title === 'string' ? pack.title : id,
             duration: typeof pack?.duration === 'number' ? pack.duration : 0,
             notesFrom: pack?.notesFrom ?? 'approx', hasShow,
           };
+          if (existsSync(join(dreams, `${id}.json`))) e.hasDream = true;   // only when true: the entry of a song without one is as before
           if (error) e.error = error;
           list.push(e);
         }
@@ -430,11 +459,12 @@ export function apiMiddleware(dirs: { songs: string; shows: string; melodies?: s
       }
     }
 
-    if (parts[0] === 'shows' && parts.length >= 2) {
+    // The shows and the dream studio's shows: the same routes over two folders.
+    const showRoutes = async (dir: string, label: 'shows' | 'dreams'): Promise<void> => {
       const id = slug(parts[1]);
-      const file = join(shows, `${id}.json`), desc = join(shows, `${id}.description.md`);
+      const file = join(dir, `${id}.json`), desc = join(dir, `${id}.description.md`);
       if (parts.length === 2 && method === 'GET') {
-        if (!existsSync(file)) throw new HttpError(404, `no shows/${id}.json`);
+        if (!existsSync(file)) throw new HttpError(404, `no ${label}/${id}.json`);
         return send(res, 200, readFileSync(file, 'utf8'));
       }
       if (parts.length === 2 && method === 'PUT') {
@@ -444,6 +474,7 @@ export function apiMiddleware(dirs: { songs: string; shows: string; melodies?: s
           tracks: sp ? Object.keys(sp.tracks ?? {}) : undefined });
         if (!errors.length && show.id !== id) errors.push({ path: 'id', message: `the show says id '${show.id}' but is saved as '${id}'` });
         if (errors.length) return send(res, 400, { errors });
+        if (label === 'dreams') mkdirSync(dir, { recursive: true });
         writeAtomic(file, canonicalShow(show));
         return send(res, 204);
       }
@@ -451,11 +482,15 @@ export function apiMiddleware(dirs: { songs: string; shows: string; melodies?: s
         if (method === 'GET') return send(res, 200, existsSync(desc) ? readFileSync(desc, 'utf8') : '', 'text/markdown');
         if (method === 'PUT') {
           const body = await readBody(req, MAX_TEXT);
+          if (label === 'dreams') mkdirSync(dir, { recursive: true });
           writeAtomic(desc, body);
           return send(res, 204);
         }
       }
-    }
+      throw new HttpError(404, `no ${method} ${path}`);
+    };
+    if (parts[0] === 'shows' && parts.length >= 2) return showRoutes(shows, 'shows');
+    if (parts[0] === 'dreams' && parts.length >= 2) return showRoutes(dreams, 'dreams');
     throw new HttpError(404, `no ${method} ${path}`);
   };
   return (req, res, next) => {
@@ -467,22 +502,25 @@ export function apiMiddleware(dirs: { songs: string; shows: string; melodies?: s
 }
 
 /** The dev-only plugin: the API, and an HMR event when a show changes on disk. */
-export function studioApi(dirs: { songs?: string; shows?: string; melodies?: string } = {}): Plugin {
+export function studioApi(dirs: { songs?: string; shows?: string; melodies?: string; dreams?: string } = {}): Plugin {
   return {
     name: 'winkelamp-studio-api',
     apply: 'serve',
     configureServer(server) {
-      const d = { songs: dirs.songs ?? songsDir(), shows: dirs.shows ?? showsDir(), melodies: dirs.melodies ?? (dirs.shows ? undefined : melodiesDir()) };
+      const d = { songs: dirs.songs ?? songsDir(), shows: dirs.shows ?? showsDir(), melodies: dirs.melodies ?? (dirs.shows ? undefined : melodiesDir()),
+        dreams: dirs.dreams ?? (dirs.shows ? resolve(dirs.shows, '..', 'dreams') : dreamsDir()) };
       server.middlewares.use(apiMiddleware(d));
       // A render job does not outlive its dev server.
       server.httpServer?.once('close', () => { for (const c of children) killTree(c); });
       mkdirSync(d.shows, { recursive: true });
-      server.watcher.add(d.shows);
+      mkdirSync(d.dreams, { recursive: true });
+      server.watcher.add([d.shows, d.dreams]);
       const changed = (file: string) => {
         const f = resolve(file);
-        if (resolve(f, '..') !== resolve(d.shows) || !f.endsWith('.json')) return;
+        if (!f.endsWith('.json')) return;
+        const event = resolve(f, '..') === resolve(d.shows) ? 'studio:show-changed' : resolve(f, '..') === resolve(d.dreams) ? 'dream:show-changed' : null;
         const id = basename(f, '.json');
-        if (isSlug(id)) server.ws.send({ type: 'custom', event: 'studio:show-changed', data: { id } });
+        if (event && isSlug(id)) server.ws.send({ type: 'custom', event, data: { id } });
       };
       server.watcher.on('change', changed);
       server.watcher.on('add', changed);
