@@ -2159,10 +2159,10 @@
     },
     "land": 0.9,
     "hold": 5,
-    "push": 0.5,
+    "push": 0.7,
     "ripple": 0.25,
-    "reveal": 0.6,
-    "trace": 1
+    "reveal": 0.9,
+    "trace": 0.8
    },
    "intensity": [
     {
@@ -2232,7 +2232,7 @@
    "track": 0,
    "fade": 1,
    "widget": "dream",
-   "world": "a stone hall in roaring orange firelight, whirling sparks, falling rocks",
+   "world": "a vast cavern hall deep inside the mountain, roaring orange firelight, whirling sparks, falling rocks",
    "knobs": {
     "depth": {
      "base": 0.66,
@@ -2322,7 +2322,7 @@
    "fade": 2,
    "widget": "perlin",
    "knobs": {
-    "presence": 0.75,
+    "presence": 0.5,
     "colour": 0
    }
   },
@@ -2349,7 +2349,9 @@
    "knobs": {
     "hue": 0.55,
     "range": 0.08,
-    "size": 0.7
+    "size": 1.6,
+    "linger": 0.15,
+    "presence": 1
    }
   },
   {
