@@ -824,7 +824,7 @@
   },
   {
    "id": "p-ground",
-   "start": 15,
+   "start": 13,
    "end": 88,
    "track": 2,
    "fade": 2,
@@ -836,7 +836,7 @@
   },
   {
    "id": "p-march",
-   "start": 15,
+   "start": 13,
    "end": 88,
    "track": 3,
    "fade": 0.3,

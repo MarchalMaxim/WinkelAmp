@@ -2316,7 +2316,7 @@
   },
   {
    "id": "p-cold",
-   "start": 36,
+   "start": 34,
    "end": 100,
    "track": 2,
    "fade": 2,
@@ -2340,7 +2340,7 @@
   },
   {
    "id": "p-creep",
-   "start": 36,
+   "start": 34,
    "end": 100,
    "track": 4,
    "fade": 0.3,
