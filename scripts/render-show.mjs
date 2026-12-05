@@ -38,7 +38,8 @@
 // without them one warning and the master stays). Closing line `dream → <path>`.
 // --dream-only: a dream studio show. Only the dream is seen (black where no mood plays); renders/dreams/<id>.mp4 is the dream, <id>.pulse.mp4 the hidden pulse; sdxl-turbo by default.
 // A mood that holds (its hold knob above 0) is dreamt as the dream studio's screen does: a picture now and then, moved by the
-// pulse every frame in between (dream.py's HoldScreen, a port of src/dream-studio/move.ts).
+// pulse every frame in between, and with spot or flow on patched every frame where hits land and as the rest flows (dream.py's
+// HoldScreen, a port of src/dream-studio/move.ts, move-logic.ts and screen.ts).
 // A dream clip with `sees` dreams from the seen clips' drawing alone: then <out>.sight.mp4 (that picture on black, one frame per
 // master frame, black where no dream looks through it) is rendered alongside and dream.py glows it over the master (--sight). The dream video has no share copy.
 // Videos carry the user's recordings: renders/ stays out of git. Needs ffmpeg on the PATH and Chrome.

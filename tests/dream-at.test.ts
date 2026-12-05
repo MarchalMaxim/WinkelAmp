@@ -115,6 +115,24 @@ describe('Conductor.dreamNow', () => {
     bare.reset(5);
     expect(bare.dreamNow()).toMatchObject({ hold: 0, push: 0, ripple: 0, reveal: 0, trace: 0 });
   });
+  it('spot and flow come through, and are 0 for a clip or a META without them', () => {
+    const meta: WidgetMeta = { ...META, params: [...META.params, P('hold', 0, 8, 0), P('spot', 0, 1, 0), P('flow', 0, 1, 0)] };
+    const mk = (s: Show) => new Conductor(runtime(feat({})), s, () => meta);
+    const old = mk(show(dream('a', 0, 20, 0, INK, { knobs: { hold: 3 } })));
+    old.reset(5);
+    expect(old.dreamNow()).toMatchObject({ hold: 3, spot: 0, flow: 0 });
+    const c = mk(show(dream('a', 0, 20, 0, INK, { knobs: { hold: 6, spot: 0.8, flow: 0.2 } })));
+    c.reset(5);
+    expect(c.dreamNow()).toMatchObject({ hold: 6, spot: 0.8, flow: 0.2 });
+    const bare = make(show(dream('a', 0, 20, 0, INK, { knobs: { spot: 0.8 } })), feat({}));
+    bare.reset(5);
+    expect(bare.dreamNow()).toMatchObject({ spot: 0, flow: 0 });
+    // a stitch glides from one clip's spot to the other's
+    const s = show(dream('a', 0, 10, 0, INK, { fade: 2, knobs: { spot: 0 } }), dream('b', 8, 18, 1, AMBER, { fade: 2, knobs: { spot: 1 } }));
+    const st = mk(s);
+    st.reset(9);
+    expect(st.dreamNow()!.spot).toBeCloseTo(0.5, 9);
+  });
   it('a stitch of two clips does not dip, and its knobs glide from one clip to the other', () => {
     const s = show(dream('a', 0, 10, 0, INK, { fade: 2, knobs: { through: 0 } }), dream('b', 8, 18, 1, AMBER, { fade: 2, knobs: { through: 1 } }));
     const c = make(s, feat({}));

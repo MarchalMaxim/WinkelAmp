@@ -4,6 +4,9 @@
 //   node scripts/dream/hold-parity.mjs logic < cases.json      → the answers, as JSON on stdout
 //   node scripts/dream/hold-parity.mjs mover <dir>             → reads <dir>/scenario.json, writes <dir>/result.json
 //
+// A mover scenario is steps: { op: 'set', pic, fade, patch? } (patch: { spot, rest }), { op: 'mark' } (an ask was sent),
+// { op: 'reset' } and { op: 'render', pulse, params, bare }; each render gives the shown frame, and the bare one if asked.
+//
 // Local only, no ports: Chrome gets the page as content, never a server.
 //
 // Exit SKIP (3) when a tool this needs is missing here (esbuild or playwright not installed, no system Chrome to launch):
@@ -43,6 +46,12 @@ if (mode === 'logic') {
     blend: c.blend.map((x) => S.blendMs(x)),
     decay: c.decay.map(([dt, tr]) => L.decay(dt, tr)),
     luma: c.luma.map((b) => L.meanLuma(new Uint8ClampedArray(b))),
+    ask: (c.ask ?? []).map((o) => L.askKind(o)),
+    rest: (c.rest ?? []).map(([dt, flow]) => L.flowRest(dt, flow)),
+    weight: (c.weight ?? []).map(([mask, spot, rest]) => L.patchWeight(mask, spot, rest)),
+    patchFade: (c.patchFade ?? []).map((x) => L.patchFadeMs(x)),
+    answer: (c.answer ?? []).map((o) => L.answerFade(o)),
+    kernel: L.maskKernel(),
   }));
 } else if (mode === 'mover') {
   const { chromium } = await need('playwright');
@@ -75,7 +84,8 @@ if (mode === 'logic') {
       const out = [];
       for (const s of sc.steps) {
         if (s.op === 'reset') mover.reset();
-        else if (s.op === 'set') mover.setPicture(pics[s.pic], s.fade);
+        else if (s.op === 'set') mover.setPicture(pics[s.pic], s.fade, s.patch);
+        else if (s.op === 'mark') mover.markSent();
         else {
           pctx.putImageData(new ImageData(bytes(sc.pulses[s.pulse]), M.SRC_W, M.SRC_H), 0, 0);
           mover.render(pulse, s.params);

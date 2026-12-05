@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { blendMs, isTypingTarget, screenMode, screenStatus } from '../src/dream-studio/screen-logic';
+import { answered, blendMs, isTypingTarget, screenMode, screenStatus, type SentAsk } from '../src/dream-studio/screen-logic';
 
 const on = { peek: false, connected: true, framed: true, dreaming: true };
 const st = { peek: false, hasMood: true, connected: true, dreaming: true, world: 'a b c d e f', fps: 12, ms: 80 };
@@ -47,5 +47,24 @@ describe('isTypingTarget', () => {
     for (const type of ['range', 'checkbox', 'radio', 'button']) expect(isTypingTarget({ tagName: 'INPUT', type })).toBe(false);
     expect(isTypingTarget({ tagName: 'DIV' })).toBe(false);
     expect(isTypingTarget(null)).toBe(false);
+  });
+});
+
+describe('answered', () => {
+  const full: SentAsk = { kind: 'full', at: 0 }, a: SentAsk = { kind: 'patch', at: 100 }, b: SentAsk = { kind: 'patch', at: 3200 };
+  it('one ask out: its answer, laid in by its own kind, and nothing in flight', () => {
+    expect(answered([a], a)).toEqual({ ask: a, out: [], inFlight: false, layIn: true });
+    expect(answered([full], a)).toEqual({ ask: full, out: [], inFlight: false, layIn: true });
+  });
+  it('after the give-up: the old ask answers first and the newer one stays in flight', () => {
+    const one = answered([a, b], b);
+    expect(one).toEqual({ ask: a, out: [b], inFlight: true, layIn: false });   // its mask is b's now: dropped
+    expect(answered(one.out, b)).toEqual({ ask: b, out: [], inFlight: false, layIn: true });
+  });
+  it('an old whole picture is still laid in (a new world is not lost)', () => {
+    expect(answered([full, b], b)).toEqual({ ask: full, out: [b], inFlight: true, layIn: true });
+  });
+  it('an answer with no ask out is a whole one', () => {
+    expect(answered([], null)).toEqual({ ask: null, out: [], inFlight: false, layIn: true });
   });
 });

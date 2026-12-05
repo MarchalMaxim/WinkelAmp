@@ -37,7 +37,7 @@ describe('dreamShape: moods', () => {
     const s = shape(show(...prev.clips, clip('b', 20, 30, 0)), prev, add('dream'))!;
     expect(byId(s, 'b').knobs).toEqual(MOOD_KNOBS);
     expect(byId(s, 'b').knobs).not.toBe(MOOD_KNOBS);
-    expect(MOOD_KNOBS).toMatchObject({ hold: 3, push: 0.5, ripple: 0.2, reveal: 0.3, trace: 1.5 });
+    expect(MOOD_KNOBS).toMatchObject({ hold: 6, push: 0.5, ripple: 0.2, reveal: 0.3, trace: 1.5, spot: 0.8, flow: 0.2 });
     expect(byId(s, 'b').fade).toBe(MOOD_FADE);
     expect(byId(s, 'a').knobs).toEqual({ glue: 0.1 });
     expect(byId(s, 'a').fade).toBeUndefined();

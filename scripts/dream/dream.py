@@ -14,7 +14,9 @@ whole frame; server.py runs the same step for the studio.
 
 Hold-and-move (--plan --replace, a frame whose hold is above 0): as on the Dream Studio's live screen, the dream paints a
 picture only now and then and the pulse moves it every frame in between (Mover and HoldScreen below, a port of
-src/dream-studio/move.ts, move-logic.ts and screen.ts; test_hold.py checks the two sides agree).
+src/dream-studio/move.ts, move-logic.ts and screen.ts; test_hold.py checks the two sides agree). With spot or flow on, it
+is asked every frame and most answers are patches: let in where the hits since the last ask landed (spot) and, at the
+flow's pace, everywhere else (flow); a whole picture still comes with the hold, a new world, a reset or a sight flip.
 """
 import argparse, json, math, os, subprocess, sys, time
 
@@ -295,6 +297,8 @@ def stage_mask(w, h, region, feather=0.06):
 # then, and between repaints the pulse moves it every frame. Ported so an overnight render looks like the live screen:
 # move.ts (the WebGL mover), move-logic.ts (when to repaint) and screen.ts (what a repaint is sent, what an answer does).
 # Every constant keeps its name and says where it lives: tune one side, then the other (test_hold.py compares them).
+# Patching (spot, flow): the cross-fade has a weight per pixel, 1 for a whole picture; a patch's is the rest's share, up
+# to 1 where the hits since its ask landed (the trace's fresh channel, blurred into the sent mask when it is asked).
 
 HIT_JUMP = 0.06                            # move-logic.ts HIT_JUMP: a mean-luma rise between two frames that is a big hit
 MIN_GAP_MS = 500                           # move-logic.ts MIN_GAP_MS: the least gap between two repaints, even for a big hit
@@ -311,6 +315,12 @@ MAX_DT = 0.1                               # move.ts MAX_DT: the longest step th
 GROW_FROM = 0.6                            # screen.ts GROW_FROM: the moved picture's strength under the pulse in a repaint
 LUMA_W, LUMA_H = 32, 18                    # screen.ts LUMA_W, LUMA_H: the tiny pulse whose mean luma finds big hits
 MIN_BLEND_MS, MAX_BLEND_MS = 30, 80        # screen-logic.ts MIN_BLEND_MS, MAX_BLEND_MS: the cross-fade between plain answers
+MASK_BLUR = 6                              # move-logic.ts MASK_BLUR: the hit mask's blur, trace texels either side (sigma half that)
+MASK_GAIN = 4                              # move-logic.ts MASK_GAIN: a hit takes 1 - exp(-spot * MASK_GAIN * mask) of a patch
+PATCH_FADE_MS, PATCH_FADE_SHARE = 150, 0.75  # move-logic.ts PATCH_FADE_MS, PATCH_FADE_SHARE: a patch fades over this share of
+                                           # the time since the last answer, at most this long
+FLOW_TAU = 0.15                            # move-logic.ts FLOW_TAU: flow 1's time constant, seconds (flow f: FLOW_TAU / f^2)
+REST_MAX_DT = 0.5                          # move-logic.ts REST_MAX_DT: the longest gap between answers the rest flows by, seconds
 
 
 def should_repaint(now, last_sent_at, hold, has_picture, worlds_key, last_worlds_key, sight, last_sight, reset, hit_jump,
@@ -326,6 +336,25 @@ def should_repaint(now, last_sent_at, hold, has_picture, worlds_key, last_worlds
     return hit_jump > HIT_JUMP and since >= MIN_GAP_MS
 
 
+def continuous(hold, spot, flow):
+    """move-logic.ts continuous: a picture holds and keeps being patched."""
+    return hold > 0 and (spot > 0 or flow > 0)
+
+
+def ask_kind(now, last_full_at, hold, has_picture, worlds_key, last_worlds_key, sight, last_sight, reset, hit_jump,
+             in_flight=False, spot=0.0, flow=0.0):
+    """move-logic.ts askKind: 'full', 'patch' or None (ask nothing now); times in ms, the hold counting from the last full
+    ask. Not patching: should_repaint, every ask a full one."""
+    if not continuous(hold, spot, flow):
+        return 'full' if should_repaint(now, last_full_at, hold, has_picture, worlds_key, last_worlds_key, sight, last_sight,
+                                        reset, hit_jump, in_flight) else None
+    if in_flight:
+        return None
+    if not has_picture or reset or worlds_key != last_worlds_key or sight != last_sight:
+        return 'full'
+    return 'full' if now - last_full_at >= hold * 1000 else 'patch'
+
+
 def worlds_key(worlds):
     """move-logic.ts worldsKey: the worlds playing by name, weights and order not counted, sorted as JavaScript sorts
     strings (by UTF-16 code unit)."""
@@ -335,6 +364,46 @@ def worlds_key(worlds):
 def fade_ms(hold):
     """move-logic.ts fadeMs: the cross-fade to a new picture, half the hold within limits."""
     return min(MAX_FADE_MS, max(MIN_FADE_MS, hold * 1000 / 2))
+
+
+def flow_rest(dt, flow):
+    """move-logic.ts flowRest: how far a patch takes the rest of the picture toward the new one, an exponential follow over
+    the seconds since the last answer."""
+    return 1 - math.exp(-min(REST_MAX_DT, max(0.0, dt)) / (FLOW_TAU / (flow * flow))) if flow > 0 else 0.0
+
+
+def patch_weight(mask, spot, rest):
+    """move-logic.ts patchWeight (move.ts WEIGHT_FRAG): a patch's weight at a pixel of hit mask `mask`. What it leaves of
+    the old picture is a product of exponentials of the fresh hits and the time, so it adds up the same however often the
+    dream is asked (every frame here, about 15 times a second live)."""
+    s = 1 - math.exp(-max(0.0, spot) * MASK_GAIN * max(0.0, mask))
+    r = min(1.0, max(0.0, rest))
+    return min(1.0, max(0.0, r * (1 - s) + s))
+
+
+def patch_fade_ms(since_ms):
+    """move-logic.ts patchFadeMs: a patch's fade, about one answer interval, at most PATCH_FADE_MS, never 0."""
+    return max(1.0, min(PATCH_FADE_MS, PATCH_FADE_SHARE * since_ms))
+
+
+def answer_fade(kind, hold, shown, whole, ms, since_ms):
+    """move-logic.ts answerFade → (whole, ms): how an answer is laid in. A patch that comes while a whole picture still
+    fades in carries that fade on, whole, over its remaining time."""
+    if kind == 'full':
+        return True, fade_ms(hold)
+    if whole and shown < 1:
+        return True, max(1.0, ms * (1 - shown))
+    return False, patch_fade_ms(since_ms)
+
+
+def mask_kernel():
+    """move-logic.ts maskKernel: the hit mask's blur weights, taps -MASK_BLUR..MASK_BLUR, summing to 1."""
+    s = max(1e-6, MASK_BLUR / 2)
+    w = [math.exp(-(k * k) / (2 * s * s)) for k in range(-MASK_BLUR, MASK_BLUR + 1)]
+    total = 0.0
+    for x in w:   # left to right, as the TypeScript's reduce (sum() compensates and could differ in the last bit)
+        total += x
+    return [x / total for x in w]
 
 
 def blend_ms(interval):
@@ -363,7 +432,7 @@ def hold_knobs(f):
         v = f.get(k)
         return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) else d
     return {'hold': num('hold', 0.0), 'push': num('push', 0.0), 'ripple': num('ripple', 0.0),
-            'reveal': num('reveal', 0.0), 'trace': num('trace', 1.0)}
+            'reveal': num('reveal', 0.0), 'trace': num('trace', 1.0), 'spot': num('spot', 0.0), 'flow': num('flow', 0.0)}
 
 
 def _sample(tex, grid):
@@ -387,6 +456,9 @@ class Mover:
         xs = (torch.arange(w, device=DEV, dtype=torch.float32) + 0.5) / w
         vv, uu = torch.meshgrid(ys, xs, indexing='ij')
         self.uv = torch.stack([uu, vv])[None]   # 1x2xhxw: each output pixel's centre, as MAIN_FRAG's vUv
+        self.grid = (self.uv * 2 - 1).permute(0, 2, 3, 1)   # the same in grid_sample's units, 1xhxwx2
+        k = torch.tensor(mask_kernel(), device=DEV)
+        self.kx, self.ky = k.view(1, 1, 1, -1), k.view(1, 1, -1, 1)   # BLUR_FRAG across, then down
         # MAIN_FRAG's gradient taps, in grid units (2 per texture width): +x, -x, +y, -y, k texel steps away
         self.taps = [torch.tensor([[2 * d / SRC_W, 0.0], [-2 * d / SRC_W, 0.0], [0.0, 2 * d / SRC_H], [0.0, -2 * d / SRC_H]],
                                   device=DEV).view(4, 1, 1, 2)
@@ -394,18 +466,40 @@ class Mover:
         self.reset()
 
     def reset(self):
-        """move.ts reset: the pictures and the trace forgotten, black."""
+        """move.ts reset: the pictures, the trace and the masks forgotten, black; the weight whole."""
         self.prev = torch.zeros(1, 3, self.h, self.w, device=DEV)
         self.cur = self.prev
-        self.trace = torch.zeros(1, 2, SRC_H, SRC_W, device=DEV)   # r: the trace, g: the held peak (TRACE_FRAG)
+        # r: the trace, g: the held peak, b: the fresh hits since the last ask, the rises above the trace summed (TRACE_FRAG)
+        self.trace = torch.zeros(1, 3, SRC_H, SRC_W, device=DEV)
         self.pulse = torch.zeros(1, 3, SRC_H, SRC_W, device=DEV)
+        self.sent = torch.zeros(1, 1, SRC_H, SRC_W, device=DEV)   # the sent mask (markSent)
+        self.weight = None   # the fade's weight per trace texel, 1x1xSRC_HxSRC_W; None: 1 everywhere, a whole picture
+        self.keep = 1.0      # 0: the fresh hits start again on the next trace pass
 
-    def set_picture(self, pic, fade):
-        """move.ts setPicture: what is on screen (the previous picture `fade` of the way to the current one, FREEZE_FRAG)
-        becomes the previous, and pic the current."""
+    def mark_sent(self):
+        """move.ts markSent (BLUR_FRAG across, then down, edges clamped): the fresh hits since the last ask become the sent
+        mask, and the next trace pass gathers them again."""
+        m = F.conv2d(F.pad(self.trace[:, 2:3], (MASK_BLUR, MASK_BLUR, 0, 0), mode='replicate'), self.kx)
+        self.sent = F.conv2d(F.pad(m, (0, 0, MASK_BLUR, MASK_BLUR), mode='replicate'), self.ky)
+        self.keep = 0.0
+
+    def set_picture(self, pic, fade, patch=None):
+        """move.ts setPicture: what is on screen (the previous picture `fade` of the way, times the weight, to the current
+        one, FREEZE_FRAG) becomes the previous, and pic the current: whole, or with patch = (spot, rest) weighted by the
+        sent mask (WEIGHT_FRAG)."""
         f = min(1.0, max(0.0, fade))
-        self.prev = self.prev * (1 - f) + self.cur * f
+        if self.weight is None:
+            self.prev = self.prev * (1 - f) + self.cur * f
+        else:
+            k = f * _sample(self.weight, self.grid)
+            self.prev = self.prev * (1 - k) + self.cur * k
         self.cur = pic
+        if patch is None:
+            self.weight = None
+        else:
+            s = 1 - torch.exp(-max(0.0, patch[0]) * MASK_GAIN * self.sent.clamp(min=0))
+            r = min(1.0, max(0.0, patch[1]))
+            self.weight = (r * (1 - s) + s).clamp(0, 1)
 
     def render(self, pulse, fade, push, ripple, reveal, trace, dt, time):
         """move.ts render: pulse (1x3xSRC_HxSRC_W in 0..1) marks the trace (TRACE_FRAG), then the picture pass (MAIN_FRAG).
@@ -415,9 +509,12 @@ class Mover:
         k = decay(min(MAX_DT, max(0.0, dt)), trace)
         old, p = self.trace[:, 0:1] * k, luma(pulse)
         lit = p >= old
-        self.trace = torch.cat([torch.where(lit, p, old), torch.where(lit, p, self.trace[:, 1:2])], 1)
+        # the rises above the trace as it was (not decayed), summed since the last ask, at most 1
+        fresh = (self.trace[:, 2:3] * self.keep + (p - self.trace[:, 0:1]).clamp(min=0)).clamp(max=1)
+        self.trace = torch.cat([torch.where(lit, p, old), torch.where(lit, p, self.trace[:, 1:2]), fresh], 1)
+        self.keep = 1.0
 
-        grid = (self.uv * 2 - 1).permute(0, 2, 3, 1)   # 1xhxwx2
+        grid = self.grid
         tr4 = self.trace[:, 0:1].expand(4, 1, SRC_H, SRC_W)
         g = torch.zeros_like(self.uv)
         for tap in self.taps:
@@ -426,13 +523,18 @@ class Mover:
         g = g * (0.5 / GRADIENT_STEPS)
         # sampling toward the hit moves the picture away from it: a bulge
         uv2 = self.uv + push * PUSH_AMOUNT * g
-        tp = _sample(self.trace, grid)
+        tp = _sample(self.trace[:, 0:2], grid)
         lg = g.norm(dim=1, keepdim=True)
         n = g / lg.clamp(min=1e-3) * _smoothstep(0.0, RIPPLE_EDGE, lg)
         uv2 = uv2 + ripple * RIPPLE_AMOUNT * n * torch.sin(RIPPLE_FREQ * tp[:, 1:2] + RIPPLE_SPEED * (time % 1000)) * tp[:, 0:1]
-        # mix(prev(uv2), cur(uv2), fade): both pictures are this size, so mixing first samples the same
+        # mix(prev(uv2), cur(uv2), fade * weight(uv2)): whole, both pictures are this size, so mixing first samples the same
         f = min(1.0, max(0.0, fade))
-        col = _sample(self.prev * (1 - f) + self.cur * f, (uv2 * 2 - 1).permute(0, 2, 3, 1))
+        g2 = (uv2 * 2 - 1).permute(0, 2, 3, 1)
+        if self.weight is None:
+            col = _sample(self.prev * (1 - f) + self.cur * f, g2)
+        else:   # the weight is sampled where the picture is, so a patch moves with it
+            k = f * _sample(self.weight, g2)
+            col = _sample(self.prev, g2) * (1 - k) + _sample(self.cur, g2) * k
         shown = col * (1 + (CLOAK_FLOOR + CLOAK_LIGHT * tp[:, 0:1] - 1) * reveal)
         shown = shown * (1 + FLASH * luma(_sample(pulse, grid)) * max(push, ripple))
         return col.clamp(0, 1), shown.clamp(0, 1)
@@ -449,9 +551,10 @@ class HoldScreen:
         self.mover = Mover(dream.w, dream.h)
         self.holding, self.hold_s, self.has, self.prev_luma, self.repaints = False, 0.0, False, -1.0, 0
         self.pending_reset, self.last_sight = True, False   # a new connection: its first answer starts the dream again
-        self.sent_at, self.sent_worlds, self.sent_sight = -math.inf, '', False   # sent_at, cur_at, step_at: frames
+        # full_at (the last full ask: the hold counts from it), cur_at, step_at: frames
+        self.full_at, self.sent_worlds, self.sent_sight = -math.inf, '', False
         self.prev_pic = self.cur_pic = None   # the last two answers, as the dream gave them (1x3xhxw, -1..1)
-        self.cur_at, self.blend = 0, 80.0
+        self.cur_at, self.blend, self.whole = 0, 80.0, True   # the running fade: its start, ms, and whether it is a whole picture
         self.step_at = None   # server.py's clock: the frame of the last step
 
     def ms(self, frames):
@@ -479,7 +582,7 @@ class HoldScreen:
             self.mover.set_picture(self.pic(self.prev_pic), 1)
         if self.cur_pic is not None:
             self.mover.set_picture(self.pic(self.cur_pic), 1)
-        self.has = self.cur_pic is not None
+        self.has, self.whole = self.cur_pic is not None, True
 
     def frame(self, i, f, src):
         """Frame i: f its DreamFrame (or None), src the pulse picture (the master's frame, or the sight's for a sight frame),
@@ -512,14 +615,19 @@ class HoldScreen:
         elif f.get('reset') or bool(f.get('sight')) != self.last_sight:   # a new input picture: the dream starts again
             self.pending_reset = True
         self.last_sight = f is not None and bool(f.get('sight'))
-        if self.holding and should_repaint(self.ms(i - self.sent_at), 0.0, knobs['hold'], self.has, worlds_key(f.get('worlds') or []),
-                                           self.sent_worlds, bool(f.get('sight')), self.sent_sight, self.pending_reset, hit):
-            self.repaint(i, f, x, bare)
+        if self.holding:   # offline nothing is in flight: patching asks every frame
+            kind = ask_kind(self.ms(i - self.full_at), 0.0, knobs['hold'], self.has, worlds_key(f.get('worlds') or []),
+                            self.sent_worlds, bool(f.get('sight')), self.sent_sight, self.pending_reset, hit, False,
+                            knobs['spot'], knobs['flow'])
+            if kind:
+                self.repaint(i, f, x, bare, kind, knobs)
         return shown
 
-    def sent(self, i, f):
-        """What screen.ts's send() notes, whatever the mode."""
-        self.sent_worlds, self.sent_sight, self.sent_at = worlds_key(f.get('worlds') or []), bool(f.get('sight')), i
+    def sent(self, i, f, kind='full'):
+        """What screen.ts's send() notes, whatever the mode (a plain answer's ask is a full one)."""
+        self.sent_worlds, self.sent_sight = worlds_key(f.get('worlds') or []), bool(f.get('sight'))
+        if kind == 'full':
+            self.full_at = i
         self.pending_reset = False
         self.step_at = i
 
@@ -527,16 +635,19 @@ class HoldScreen:
         """A frame that did not hold was dreamt (img, the dream's answer): noted as the live screen notes a plain answer."""
         self.sent(i, f)
         self.blend = blend_ms(self.ms(i - self.cur_at)) if self.cur_pic is not None else blend_ms(0)
-        self.prev_pic, self.cur_pic, self.cur_at = self.cur_pic, img, i
+        self.prev_pic, self.cur_pic, self.cur_at, self.whole = self.cur_pic, img, i, True
 
-    def repaint(self, i, f, x, bare):
+    def repaint(self, i, f, x, bare, kind='full', knobs=None):
         """screen.ts send() in hold mode, server.py's step and the answer: the moved picture without its cloak and flash,
-        dimmed, with the pulse lightened over it, is dreamt over, and the new picture fades in from what is on screen."""
+        dimmed, with the pulse lightened over it, is dreamt over, and the new picture fades in from what is on screen,
+        whole or as a patch (answer_fade; a patch's weight from the hits since this ask and the rest's share of the time
+        since the last answer)."""
         h, w = self.mover.h, self.mover.w
         comp = GROW_FROM * bare if self.has else torch.zeros(1, 3, h, w, device=DEV)
         comp = torch.maximum(comp, F.interpolate(x, size=(h, w), mode='area'))
+        self.mover.mark_sent()   # the hits since the last ask are where this answer, if a patch, comes in
         reset, step_at = self.pending_reset, self.step_at
-        self.sent(i, f)
+        self.sent(i, f, kind)
         if reset or step_at is None:
             self.d.reset()
             dt = 1 / 30
@@ -545,10 +656,12 @@ class HoldScreen:
         frame = (comp.clamp(0, 1) * 255 + 0.5).byte()[0].permute(1, 2, 0).contiguous().cpu().numpy()
         img = self.d.step(frame, worlds_of(f), dt, **feel_of(f))
         # the answer: what is on screen, a fade cut short included, becomes the picture this one fades from
-        fade = self.shown_fade(i)
+        fade, since = self.shown_fade(i), self.ms(i - self.cur_at)
+        whole, dur = answer_fade(kind, self.hold_s, fade, self.whole, self.blend, since)
         self.prev_pic, self.cur_pic = self.cur_pic, img
-        self.blend, self.has = fade_ms(self.hold_s), True
-        self.mover.set_picture(self.pic(img), fade)
+        patch = None if whole else (knobs['spot'], flow_rest(since / 1000, knobs['flow']))
+        self.mover.set_picture(self.pic(img), fade, patch)
+        self.blend, self.whole, self.has = dur, whole, True
         self.cur_at = i
         self.repaints += 1
 

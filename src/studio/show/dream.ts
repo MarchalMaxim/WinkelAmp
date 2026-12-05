@@ -62,6 +62,10 @@ export interface DreamFrame {
   reveal: number;
   /** seconds a hit's mark lasts */
   trace: number;
+  /** while a picture holds: how much each hit lets the new picture in around where it landed, 0..1 */
+  spot: number;
+  /** while a picture holds: how fast the rest of it keeps following the dream, 0..1 (1: a new picture every frame) */
+  flow: number;
 }
 
 /** The dream at t, or null with no dream clip playing. curve: WaLayers.automationAt, the intensity lane. A clip with no world

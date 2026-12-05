@@ -21,7 +21,7 @@ describe('the land knob', () => {
   });
 
   it('a DreamFrame carries rate_new', () => {
-    const f: DreamFrame = { t: 0, worlds: [], mix: 1, strength: 0.5, keep: 0.3, rate: 0.4, drift: 0.1, rate_new: 0.5, through: 0, reset: false, region: null, sight: false, hold: 0, push: 0, ripple: 0, reveal: 0, trace: 1 };
+    const f: DreamFrame = { t: 0, worlds: [], mix: 1, strength: 0.5, keep: 0.3, rate: 0.4, drift: 0.1, rate_new: 0.5, through: 0, reset: false, region: null, sight: false, hold: 0, push: 0, ripple: 0, reveal: 0, trace: 1, spot: 0, flow: 0 };
     expect(f.rate_new).toBe(0.5);
   });
 
@@ -32,9 +32,11 @@ describe('the land knob', () => {
     expect(at('hold')).toEqual([0, 8, 0]);
     for (const k of ['push', 'ripple', 'reveal']) expect(at(k)).toEqual([0, 1, 0]);
     expect(at('trace')).toEqual([0.1, 4, 1]);
+    for (const k of ['spot', 'flow']) expect(at(k)).toEqual([0, 1, 0]);
     const keys = p.map((x) => x.key);
     expect(keys.indexOf('land')).toBeLessThan(keys.indexOf('hold'));
     expect(keys.indexOf('trace')).toBeLessThan(keys.indexOf('presence'));
+    expect([keys.indexOf('trace') + 1, keys.indexOf('trace') + 2]).toEqual([keys.indexOf('spot'), keys.indexOf('flow')]);
   });
 
   it('the dreamt sigh shows still validate with no errors', async () => {
