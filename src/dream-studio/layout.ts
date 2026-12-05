@@ -13,7 +13,7 @@ export const isMood = (c: { widget: string }): boolean => c.widget === DREAM;
 /** A new mood's knobs: they match the dream widget's defaults except where the pulse-only dream needs calmer ones. A picture
     holds 6 s while hits patch it where they land and the rest slowly keeps dreaming (spot, flow). */
 export const MOOD_KNOBS: Record<string, KnobSetting> = { depth: { base: 0.62, drive: '', depth: 0.5 }, glue: 0.28, drift: { base: 0.1, drive: '+loud', depth: 0.3 }, land: 0.65,
-  hold: 6, push: 0.5, ripple: 0.2, reveal: 0.3, trace: 1.5, spot: 0.8, flow: 0.2 };
+  hold: 8, push: 0.5, ripple: 0.2, reveal: 0.3, trace: 1.5, spot: 1, flow: 0.25 };
 
 const byId = (a: Clip, b: Clip): number => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
